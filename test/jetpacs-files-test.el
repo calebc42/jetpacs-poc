@@ -557,11 +557,13 @@ never a `ebp-path-refused' a handler would answer to the device."
               (should (equal (plist-get body :t) "empty_state"))))
         (delete-directory outside t)))
     ;; The landing renders: a lazy_column whose first child is the
-    ;; current-directory caption.
+    ;; interactive breadcrumbs header (crumbs row + summary caption).
     (let ((body (jetpacs-files--body)))
       (should (equal (plist-get body :t) "lazy_column"))
-      (should (equal (plist-get (aref (plist-get body :children) 0) :style)
-                     "caption")))))
+      (let ((head (aref (plist-get body :children) 0)))
+        (should (equal (plist-get head :t) "column"))
+        (should (equal (plist-get (aref (plist-get head :children) 1) :style)
+                       "caption"))))))
 
 (ert-deftest jetpacs-files-body-reuses-an-unchanged-directory-snapshot ()
   "Unrelated surface pushes reuse rows but re-author stateful identity."
@@ -759,8 +761,8 @@ effects run OUTSIDE the dispatch extent (D2)."
           (should-not (jetpacs-files--edit-open
                        true "app:jetpacs.files" 7))
           (should (= (plist-get jetpacs-files--edit :mark-pos) 7))))
-      ;; A read-only fallback forwards the same position to the native
-      ;; buffer navigator instead of dropping it.
+      ;; Oversize documents now use the pager instead of the generic
+      ;; read-only buffer navigator.
       (let ((jetpacs-files-max-bytes 1)
             navigated-pos)
         (cl-letf (((symbol-function 'jetpacs-navigate-buffer)
@@ -769,7 +771,8 @@ effects run OUTSIDE the dispatch extent (D2)."
           (should (eq (jetpacs-files--edit-open
                        true "app:jetpacs.files" 9)
                       'oversize))
-          (should (= navigated-pos 9)))))))
+          (should (plist-get jetpacs-files--edit :paged))
+          (should-not navigated-pos))))))
 
 (ert-deftest jetpacs-files-retarget-current-edit-is-view-only ()
   "Retargeting preserves the open document identity and reads no file data."
@@ -1478,13 +1481,14 @@ ceiling; offline it is the custom ceiling alone."
         (should-not (jetpacs-files--edit-open (file-truename f) "app:jetpacs.files"))
         (should (= (length screens) 1))
         (should (equal (plist-get jetpacs-files--edit :seed) "hello\n"))
-        ;; Oversize: told, and read-only.
+        ;; Oversize: bounded source pages replace the truncated fallback.
         (let ((jetpacs-files-max-bytes 4))
           (should (eq (jetpacs-files--edit-open (file-truename f)
                                                 "app:jetpacs.files")
                       'oversize)))
-        (should (equal (car notes) "Too large to edit here — read-only"))
-        (should (= (length navigated) 1))
+        (should (plist-get jetpacs-files--edit :paged))
+        (should (= (length screens) 2))
+        (should-not navigated)
         ;; Unsaved desktop edits: told, and read-only.
         (let ((buf (find-file-noselect (file-truename f))))
           (unwind-protect
@@ -1517,7 +1521,7 @@ ceiling; offline it is the custom ceiling alone."
                                                   "app:jetpacs.files")
                         'unencodable)))
           (should (= (length notes) before)))
-        (should (= (length screens) 1))))))
+        (should (= (length screens) 2))))))
 
 (ert-deftest jetpacs-files-edit-screen-shape ()
   (jetpacs-files-test--with-tree root
@@ -1623,10 +1627,11 @@ the session keys, and the document id keeps its extension."
                   (should (member "elisp"
                                   (jetpacs-files-test--collect screen :syntax)))
                   ;; The reconnect seed still rides (SPEC 19.3), and so
-                  ;; does on_save.
+                  ;; does the metadata-only Save toolbar action.
                   (should (equal (jetpacs-files-test--collect screen :value)
                                  '("(defun f ())\n")))
-                  (should (member "jetpacs.files.save"
+                  (should-not (jetpacs-files-test--collect screen :on_save))
+                  (should (member "jetpacs.files.save-buffer"
                                   (jetpacs-files-test--collect screen :action))))
                 ;; Building again attaches NOTHING: the chrome rebuilds
                 ;; the whole stack per push, and a binding remade there
@@ -2324,6 +2329,29 @@ falls through to the plain editor."
         (should (equal (jetpacs-files-test--collect screen :toolbar)
                        '("orgtb")))))))
 
+(ert-deftest jetpacs-files-editor-honors-line-numbers-and-markdown ()
+  "The plain editor carries the user's line-number preference, absent
+when it is off, and a Markdown file presents the `markdown' syntax."
+  (jetpacs-files-test--with-tree root
+    (let* ((f (jetpacs-files-test--touch (concat root "notes.md")))
+           (jetpacs-files--edit (list :path (file-truename f)
+                                      :seed "# T" :mtime "1.000000"))
+           (jetpacs-files-editor-body-functions nil)
+           (jetpacs-files-editor-toolbar-functions nil)
+           (jetpacs-files-editor-toolbar-function nil))
+      (let ((jetpacs-line-numbers nil))
+        (let ((screen (jetpacs-files--edit-screen nil)))
+          (should-not (jetpacs-files-test--collect screen :line_numbers))
+          (should (equal (jetpacs-files-test--collect screen :syntax)
+                         '("markdown")))))
+      (let ((jetpacs-line-numbers 'relative))
+        (should (equal (jetpacs-files-test--collect
+                        (jetpacs-files--edit-screen nil) :line_numbers)
+                       '(t))))))
+  (should (equal (jetpacs-files--syntax-for "/v/README.markdown") "markdown"))
+  (should (equal (jetpacs-files--syntax-for "/v/a.org") "org"))
+  (should-not (jetpacs-files--syntax-for "/v/a.txt")))
+
 ;;;; JA-6 P1 regressions (docs/AUDIT-ja6-2026-07-28.md)
 
 ;; P1-1: destructive ops act on the LITERAL directory entry, with
@@ -2760,6 +2788,602 @@ surface may dispatch, and which opens through `jetpacs-files-open-document'."
                       "new\nline" (make-string 256 ?a)
                       (make-string 128 ?é)))
     (should-not (jetpacs-files-segment-p name))))
+
+(ert-deftest jetpacs-files-delegated-browser-component-admits-only-while-live ()
+  "A host screen delegating to `jetpacs.files' admits Files ops only while live."
+  (jetpacs-files-test--with-tree root
+    (let ((sub (concat root "sub/"))
+          (note (concat root "note.org")))
+      (make-directory sub)
+      (write-region "#+TITLE: Custom Title\n" nil note nil 'silent)
+      (let ((body (jetpacs-files-browser-body
+                   :directory root
+                   :entry-row-fn
+                   (lambda (p dirp)
+                     (jetpacs-files-entry-row
+                      p dirp
+                      :title (and (not dirp) "Custom Title"))))))
+        (should (member "Custom Title"
+                        (jetpacs-files-test--collect body :text)))
+        (should (member "jetpacs.files.cd"
+                        (jetpacs-files-test--collect body :action)))
+        (should (member "jetpacs.files.grep"
+                        (jetpacs-files-test--collect body :action))))
+      (unwind-protect
+          (with-jetpacs-owner "hostapp"
+            (jetpacs-chrome-define-root
+             "hostapp" "host-home"
+             (lambda (_back)
+               (jetpacs-chrome-screen "Home" (jetpacs-text "home"))))
+            (jetpacs-chrome-delegate-owner
+             "app:hostapp" "host-files" jetpacs-files-owner)
+            (cl-letf (((symbol-function 'jetpacs-shell-push)
+                       (lambda (&rest _) 1))
+                      ((symbol-function 'jetpacs-flow-continue)
+                       (lambda (fn) (funcall fn))))
+              ;; Before `host-files' is on the stack: rejected.
+              (let ((warning-minimum-log-level :emergency))
+                (should (eq (jetpacs--dispatch
+                             nil `(:action "jetpacs.files.cd"
+                                   :surface "app:hostapp"
+                                   :args (:dir ,(directory-file-name sub)))
+                             (gethash "jetpacs.files.cd"
+                                      jetpacs-action-handlers))
+                            'rejected)))
+              ;; Push `host-files': `hostapp' keeps screen ownership, while
+              ;; `jetpacs.files.cd' is admitted on `app:hostapp'.
+              (jetpacs-chrome-push-screen
+               "app:hostapp" "host-files"
+               (lambda (back)
+                 (jetpacs-chrome-screen "Resources"
+                                        (jetpacs-files-browser-body
+                                         :directory root)
+                                        :back back)))
+              (should (equal (jetpacs-chrome--screen-owner
+                              "app:hostapp" "host-files")
+                             "hostapp"))
+              (should (eq (jetpacs--dispatch
+                           nil `(:action "jetpacs.files.cd"
+                                 :surface "app:hostapp"
+                                 :args (:dir ,(directory-file-name sub)))
+                           (gethash "jetpacs.files.cd"
+                                    jetpacs-action-handlers))
+                          'accepted))
+              (should (equal (jetpacs-files-explicit-directory)
+                             (file-truename sub)))))
+        (jetpacs-teardown-owner "hostapp")))))
+
+(ert-deftest jetpacs-files-explorer-clutter-sort-breadcrumbs-and-menu ()
+  "Explorer helpers hide Emacs lock/clutter files, sort, render breadcrumbs,
+and move Delete + Properties into the long-press menu with confirmation."
+  (jetpacs-files-test--with-tree root
+    ;; Lock files are ALWAYS clutter, even when hidden files are shown.
+    (should (jetpacs-files-lock-file-p (concat root ".#notes.org")))
+    (should (jetpacs-files-clutter-file-p (concat root ".#notes.org") nil))
+    (should (jetpacs-files-clutter-file-p (concat root ".#notes.org") t))
+    (should (jetpacs-files-clutter-file-p (concat root "notes.org~") nil))
+    (should-not (jetpacs-files-clutter-file-p (concat root "notes.org~") t))
+    (should (jetpacs-files-clutter-file-p (concat root "#notes.org#") nil))
+    (should-not (jetpacs-files-clutter-file-p (concat root "#notes.org#") t))
+    (should (jetpacs-files-clutter-file-p (concat root ".gitignore") nil))
+    (should-not (jetpacs-files-clutter-file-p (concat root ".gitignore") t))
+    ;; Short age formatting.
+    (let ((now (seconds-to-time 1700000000)))
+      (should (equal (jetpacs-files-short-age (seconds-to-time 1699999980) now)
+                     "Just now"))
+      (should (equal (jetpacs-files-short-age (seconds-to-time 1699999700) now)
+                     "5m ago"))
+      (should (equal (jetpacs-files-short-age (seconds-to-time 1699989200) now)
+                     "3h ago"))
+      (should (equal (jetpacs-files-short-age (seconds-to-time 1699900000) now)
+                     "Yesterday")))
+    ;; Breadcrumbs, clutter filtering, sorting, and row customization.
+    (let ((sub (concat root "sub/"))
+          (small (concat root "sub/alpha.org"))
+          (large (concat root "sub/beta.pdf"))
+          (lock (concat root "sub/.#alpha.org"))
+          (backup (concat root "sub/alpha.org~")))
+      (make-directory sub)
+      (write-region "a" nil small nil 'silent)
+      (write-region (make-string 128 ?b) nil large nil 'silent)
+      (write-region "lock" nil lock nil 'silent)
+      (write-region "bak" nil backup nil 'silent)
+      (let* ((pred (lambda (p) (not (jetpacs-files-clutter-file-p p nil))))
+             (body (jetpacs-files-browser-body
+                    :directory sub
+                    :breadcrumbs t
+                    :predicate pred
+                    :sort-by 'size
+                    :entry-row-fn
+                    (lambda (p dirp)
+                      (jetpacs-files-entry-row
+                       p dirp
+                       :hide-delete t
+                       :menu-delete t
+                       :menu-details t
+                       :trailing (jetpacs-text "Just now" :style "caption")
+                       :body-nodes (and (not dirp)
+                                        (list (jetpacs-text "#tag"
+                                                            :style "label")))))))
+             (texts (jetpacs-files-test--collect body :text))
+             (labels (jetpacs-files-test--collect body :label))
+             (actions (jetpacs-files-test--collect body :action)))
+        ;; Lock and backup files hidden; breadcrumbs & summary shown.
+        (should-not (member ".#alpha.org" texts))
+        (should-not (member "alpha.org~" texts))
+        (should (member "sub" labels))
+        (should (cl-some (lambda (s) (string-match-p "2 files" s)) texts))
+        (should (cl-some (lambda (s) (string-match-p "Sorted by Largest" s))
+                         texts))
+        ;; Largest file (beta.pdf) sorted before alpha.org!
+        (should (< (cl-position "beta.pdf" texts :test #'equal)
+                   (cl-position "alpha.org" texts :test #'equal)))
+        ;; Inline delete removed; trailing timestamp & body pill rendered;
+        ;; long-press menu remains active.
+        (should-not (member "jetpacs.files.delete" actions))
+        (should (member "jetpacs.files.menu" actions))
+        (should (member "Just now" texts))
+        (should (member "#tag" texts)))
+      ;; Native Files screen also renders breadcrumbs and the Explorer sort menu.
+      (let* ((jetpacs-files--dir (file-truename sub))
+             (screen (jetpacs-files--screen nil))
+             (top-actions (jetpacs-files-test--collect
+                           (plist-get screen :top_bar) :action))
+             (body-actions (jetpacs-files-test--collect
+                            (plist-get screen :body) :action))
+             (body-labels (jetpacs-files-test--collect
+                           (plist-get screen :body) :label)))
+        (should (member "jetpacs.files.sort" top-actions))
+        (should (member "jetpacs.files.toggle-hidden" top-actions))
+        (should (member "jetpacs.files.cd" body-actions))
+        (should (member "sub" body-labels)))
+      ;; Extended ops menu -> Properties (Copy path) & Delete confirmation.
+      (jetpacs-files-test--attached (jetpacs-files-test--client)
+        (setf (ebp-client-granted client) ["surfaces.dialog"])
+        (let ((shown '())
+              (notes '())
+              (jetpacs-files-sort-order 'name)
+              (jetpacs-files-show-hidden nil))
+          (cl-letf (((symbol-function 'jetpacs-shell-notify)
+                     (lambda (text &optional _s) (push text notes)))
+                    ((symbol-function 'jetpacs-shell-push)
+                     (lambda (&rest _) 1))
+                    ((symbol-function 'jetpacs-flow-begin)
+                     (lambda (_s fn) (funcall fn)))
+                    ((symbol-function 'jetpacs-flow-continue)
+                     (lambda (fn) (funcall fn)))
+                    ((symbol-function 'ebp-client-dialog-show)
+                     (cl-function
+                      (lambda (_client id spec &key callback &allow-other-keys)
+                        (push (list id spec callback) shown)))))
+            ;; Sort & toggle-hidden actions.
+            (should (eq (jetpacs--dispatch
+                         client '(:action "jetpacs.files.sort"
+                                  :surface "app:jetpacs.files"
+                                  :args (:by "mtime"))
+                         (gethash "jetpacs.files.sort"
+                                  jetpacs-action-handlers))
+                        'accepted))
+            (should (eq jetpacs-files-sort-order 'mtime))
+            (should (eq (jetpacs--dispatch
+                         client '(:action "jetpacs.files.toggle-hidden"
+                                  :surface "app:jetpacs.files")
+                         (gethash "jetpacs.files.toggle-hidden"
+                                  jetpacs-action-handlers))
+                        'accepted))
+            (should jetpacs-files-show-hidden)
+            ;; Extended menu dispatch with :include_delete and :include_details.
+            (should (eq (jetpacs--dispatch
+                         client `(:action "jetpacs.files.menu"
+                                  :surface "app:jetpacs.files"
+                                  :args (:path ,small
+                                         :include_delete t
+                                         :include_details t))
+                         (gethash "jetpacs.files.menu"
+                                  jetpacs-action-handlers))
+                        'accepted))
+            (pcase-let ((`(,_id ,spec ,cb) (car shown)))
+              (should (equal (jetpacs-files-test--collect spec :value)
+                             '("properties" "rename" "move" "duplicate"
+                               "delete")))
+              ;; Properties dialog -> Copy path.
+              (funcall cb "submitted" '(:value "properties") nil)
+              (pcase-let ((`(,pid ,pspec ,pcb) (car shown)))
+                (should (string-prefix-p "files-props-" pid))
+                (should (member "Permissions"
+                                (jetpacs-files-test--collect pspec :text)))
+                (funcall pcb "submitted" '(:value "copy-path") nil)
+                (should (equal (current-kill 0 t) (file-truename small))))
+              ;; Delete… -> 2-step confirmation dialog -> deletes file!
+              (funcall cb "submitted" '(:value "delete") nil)
+              (pcase-let ((`(,did ,dspec ,dcb) (car shown)))
+                (should (string-prefix-p "files-del-" did))
+                (should (member "Delete alpha.org?"
+                                (jetpacs-files-test--collect dspec :text)))
+                (should (file-exists-p small))
+                (funcall dcb "submitted" '(:value "confirm") nil)
+                (should-not (file-exists-p small))))
+            ;; New folder action.
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (&rest _) "created-dir")))
+              (should (eq (jetpacs--dispatch
+                           client `(:action "jetpacs.files.new-folder"
+                                    :surface "app:jetpacs.files"
+                                    :args (:dir ,sub))
+                           (gethash "jetpacs.files.new-folder"
+                                    jetpacs-action-handlers))
+                          'accepted))
+              (should (file-directory-p (concat sub "created-dir"))))))))))
+
+(ert-deftest jetpacs-files-external-media-open-and-share ()
+  "Media and binary files invoke `file.open' (inline or chunked `file.stage')
+and offer Open with / Share in the ops menu, falling back when unadvertised."
+  (jetpacs-files-test--with-tree root
+    (let ((png (concat root "photo.png"))
+          (big (concat root "scan.pdf"))
+          (raw-png (unibyte-string #x89 #x50 #x4e #x47 #x0d #x0a #x1a #x0a)))
+      (let ((coding-system-for-write 'binary))
+        (write-region raw-png nil png nil 'silent)
+        (write-region "0123456789abcdef" nil big nil 'silent))
+      (jetpacs-files-test--attached (jetpacs-files-test--client)
+        (setf (ebp-client-granted client) ["capabilities" "surfaces.dialog"]
+              (ebp-client-device client) '(:caps ["file.stage" "file.open"]))
+        (let ((invocations '())
+              (dialogs '()))
+          (cl-letf (((symbol-function 'jetpacs-flow-continue)
+                     (lambda (fn) (funcall fn)))
+                    ((symbol-function 'jetpacs-flow-begin)
+                     (lambda (_s fn) (funcall fn)))
+                    ((symbol-function 'ebp-client-capability-invoke)
+                     (cl-function
+                      (lambda (_c cap &key args callback)
+                        (push (cons cap args) invocations)
+                        (when callback (funcall callback '() nil)))))
+                    ((symbol-function 'ebp-client-dialog-show)
+                     (cl-function
+                      (lambda (_c id spec &key callback &allow-other-keys)
+                        (push (list id spec callback) dialogs)))))
+            ;; 1. Single-shot inline `file.open' on tap of photo.png.
+            (should (eq (jetpacs-files-open-path png "app:glasspane")
+                        'accepted))
+            (pcase-let ((`(,cap . ,args) (car invocations)))
+              (should (equal cap "file.open"))
+              (should (equal (plist-get args :name) "photo.png"))
+              (should (equal (plist-get args :mime) "image/png"))
+              (should (equal (plist-get args :mode) "view"))
+              (should (equal (plist-get args :data_base64)
+                             (base64-encode-string raw-png t))))
+            ;; 2. Chunked `file.stage' + `file.open' when > chunk ceiling.
+            (setq invocations nil)
+            (let ((jetpacs-files-external-chunk-bytes 6))
+              (should (jetpacs-files-open-external big "view" "app:glasspane"))
+              (setq invocations (nreverse invocations))
+              (should (= (length invocations) 4))
+              (should (equal (mapcar #'car invocations)
+                             '("file.stage" "file.stage" "file.stage"
+                               "file.open")))
+              (should (equal (mapcar (lambda (x) (plist-get (cdr x) :offset))
+                                     (seq-take invocations 3))
+                             '(0 6 12)))
+              (let ((open-args (cdr (car (last invocations)))))
+                (should (equal (plist-get open-args :name) "scan.pdf"))
+                (should (equal (plist-get open-args :mime) "application/pdf"))
+                (should (stringp (plist-get open-args :staged_id)))))
+            ;; 3. Long-press ops menu offers Open with… and Share….
+            (setq invocations nil)
+            (jetpacs-files--ops-menu-show png "app:glasspane" t t)
+            (pcase-let ((`(,_id ,spec ,cb) (car dialogs)))
+              (let ((labels (jetpacs-files-test--collect spec :label)))
+                (should (member "Open with…" labels))
+                (should (member "Share…" labels)))
+              (funcall cb "submitted" '(:value "share-external") nil)
+              (pcase-let ((`(,cap . ,args) (car invocations)))
+                (should (equal cap "file.open"))
+                (should (equal (plist-get args :mode) "send"))))
+            ;; 4. Without `file.open' advertised, falls back to buffer host.
+            (setf (ebp-client-device client) '(:caps []))
+            (let (fallback-called)
+              (cl-letf (((symbol-function 'jetpacs-files--read-fallback)
+                         (lambda (p &rest _) (setq fallback-called p))))
+                (jetpacs-files--edit-open png "app:jetpacs.files")
+                (should (equal fallback-called (file-truename png)))))))))))
+
+(ert-deftest jetpacs-files-edit-open-moves-caret-to-mark-pos ()
+  "Opening a synchronized document with `mark-pos' positions Emacs point and
+issues `ebp-client-edit-move' with the 0-based scalar offset on fresh `edit.open'."
+  (jetpacs-files-test--with-tree root
+    (jetpacs-files-test--attached (jetpacs-files-test--sync-client)
+      (let* ((f (concat root "notes.org"))
+             (whole "* First\nBody\n* Second\nDetails\n")
+             (target-pos (1+ (string-search "* Second" whole)))
+             (moves '())
+             (jetpacs-files--edit nil))
+        (write-region whole nil f nil 'silent)
+        (let* ((true (file-truename f))
+               (buf (find-file-noselect true)))
+          (unwind-protect
+              (cl-letf (((symbol-function 'jetpacs-chrome-push-screen)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'ebp-client-edit-move)
+                         (lambda (_c doc eid pos &optional _s _e)
+                           (push (list doc eid pos) moves))))
+                (should-not (jetpacs-files--edit-open
+                             true "app:jetpacs.files" target-pos))
+                (with-current-buffer buf
+                  (should (= (point) target-pos)))
+                (let ((doc (plist-get jetpacs-files--edit :document))
+                      (eid (plist-get jetpacs-files--edit :editor-id)))
+                  (ebp-client--handle-edit-open
+                   client (list :document doc :editor_id eid
+                                :session (make-string 32 ?d) :seq 0
+                                :text whole :cursor 0))
+                  (should (equal moves
+                                 (list (list doc eid (1- target-pos)))))
+                  ;; A subsequent resync (`prior' non-nil) does not yank caret.
+                  (setq moves nil)
+                  (ebp-client--handle-edit-open
+                   client (list :document doc :editor_id eid
+                                :session (make-string 32 ?e) :seq 0
+                                :text whole :cursor 3))
+                  (should (null moves))))
+            (when (buffer-live-p buf)
+              (with-current-buffer buf (set-buffer-modified-p nil))
+              (kill-buffer buf))))))))
+
+(ert-deftest jetpacs-files-note-buffer-saved-keeps-synced-toolbar-save-coherent ()
+  "In-process buffer saves refresh `:mtime'/`:seed' so the mounted toolbar
+`jetpacs.files.save-buffer' descriptor still saves without false staleness,
+while external disk edits still refuse as `stale'."
+  (require 'jetpacs-org-save)
+  (jetpacs-files-test--with-tree root
+    (jetpacs-files-test--attached (jetpacs-files-test--sync-client)
+      (let* ((handler (gethash "jetpacs.files.save-buffer"
+                               jetpacs-action-handlers))
+             (f (concat root "tasks.org"))
+             (initial "* Task\n")
+             (jetpacs-files--edit nil))
+        (write-region initial nil f nil 'silent)
+        (let* ((true (file-truename f))
+               (buf (find-file-noselect true)))
+          (unwind-protect
+              (cl-letf (((symbol-function 'jetpacs-chrome-push-screen)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'jetpacs-shell-notify) #'ignore)
+                        ((symbol-function 'jetpacs-shell-push)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'ebp-sync-flush) #'ignore))
+                (should-not (jetpacs-files--edit-open true "app:jetpacs.files"))
+                (let ((toolbar-args
+                       (list :path true
+                             :document (plist-get jetpacs-files--edit :document)
+                             :editor-id (plist-get jetpacs-files--edit :editor-id)
+                             :binding (plist-get jetpacs-files--edit :binding)
+                             :mtime (plist-get jetpacs-files--edit :mtime))))
+                  ;; 1. Mutate buffer in-process and save via Org save policy
+                  ;; (advancing disk mtime past `toolbar-args''s `:mtime').
+                  (sleep-for 0.01)
+                  (with-current-buffer buf
+                    (goto-char (point-max))
+                    (insert "SCHEDULED: <2026-11-23 Mon>\n"))
+                  (should (jetpacs-org-save-policy buf))
+                  (should (string-search "SCHEDULED:"
+                                         (plist-get jetpacs-files--edit :seed)))
+                  ;; 2. User edits more and taps the still-mounted toolbar Save.
+                  (with-current-buffer buf
+                    (goto-char (point-max))
+                    (insert "Notes.\n"))
+                  (should (eq (jetpacs--dispatch
+                               client `(:action "jetpacs.files.save-buffer"
+                                        :surface "app:jetpacs.files"
+                                        :args ,toolbar-args)
+                               handler)
+                              'accepted))
+                  ;; 3. External disk write still refuses as `stale'.
+                  (sleep-for 0.01)
+                  (write-region "* External\n" nil true nil 'silent)
+                  (should (eq (jetpacs--dispatch
+                               client `(:action "jetpacs.files.save-buffer"
+                                        :surface "app:jetpacs.files"
+                                        :args ,toolbar-args)
+                               handler)
+                              'stale))))
+             (when (buffer-live-p buf)
+               (with-current-buffer buf (set-buffer-modified-p nil))
+               (kill-buffer buf))))))))
+
+(ert-deftest jetpacs-files-reader-toggle-preserves-unsaved-edits-and-reattaches-sync ()
+  "Toggling Edit -> Read closes the Companion session (`edit.close' ->
+`ebp-sync-detach').  Toggling Read -> Edit must re-attach `ebp-sync', seed
+from the live widened buffer (keeping unsaved deltas), flag `:dirty', and
+mint a fresh binding that `jetpacs.files.save-buffer' writes to disk."
+  (require 'jetpacs-reader)
+  (require 'jetpacs-reader-org)
+  (require 'jetpacs-editor-org)
+  (jetpacs-reader-install)
+  (jetpacs-reader-org-register)
+  (jetpacs-files-test--with-tree root
+    (jetpacs-files-test--attached (jetpacs-files-test--sync-client)
+      (let* ((ebp-org-roots (list root))
+             (toggle (gethash "jetpacs.reader.toggle" jetpacs-action-handlers))
+             (save-buf (gethash "jetpacs.files.save-buffer" jetpacs-action-handlers))
+             (f (concat root "notes.org"))
+             (initial "* Inbox\n")
+             (jetpacs-files--edit nil))
+        (write-region initial nil f nil 'silent)
+        (let* ((true (file-truename f))
+               (buf (find-file-noselect true)))
+          (unwind-protect
+              (cl-letf (((symbol-function 'jetpacs-chrome-push-screen)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'jetpacs-shell-notify) #'ignore)
+                        ((symbol-function 'jetpacs-shell-push)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'jetpacs-buffer-defer-view-refresh)
+                         #'ignore)
+                        ((symbol-function 'ebp-sync--arm-annotations)
+                         #'ignore))
+                ;; Start directly in Edit presentation (as `heading.edit' does).
+                (jetpacs-reader-state-set true :presentation 'editor)
+                (should-not (jetpacs-files--edit-open true "app:jetpacs.files"))
+                (let ((doc (plist-get jetpacs-files--edit :document))
+                      (eid (plist-get jetpacs-files--edit :editor-id))
+                      (first-binding (plist-get jetpacs-files--edit :binding)))
+                  (should (eq buf (ebp-sync-buffer client doc eid)))
+                  ;; 1. Companion opens session 1 and sends an unsaved delta.
+                  (ebp-client--handle-edit-open
+                   client (list :document doc :editor_id eid
+                                :session "00112233445566778899aabbccddeeff"
+                                :seq 0 :text initial :cursor 8))
+                  (ebp-client--handle-edit-delta
+                   client (list :document doc :editor_id eid
+                                :session "00112233445566778899aabbccddeeff"
+                                :seq 1 :start 8 :del 0
+                                :text "First unsaved line.\n" :len 28))
+                  (with-current-buffer buf
+                    (should (equal (buffer-string)
+                                   "* Inbox\nFirst unsaved line.\n"))
+                    (should (buffer-modified-p)))
+                  ;; 2. User toggles Edit -> Read; Companion closes editor -> detaches ebp-sync.
+                  (should (eq 'accepted
+                              (jetpacs--dispatch
+                               client `(:action "jetpacs.reader.toggle"
+                                        :surface "app:jetpacs.files"
+                                        :args (:path ,true))
+                               toggle)))
+                  (should (jetpacs-reader-active-p true))
+                  (ebp-client--handle-edit-close
+                   client (list :document doc :editor_id eid
+                                :session "00112233445566778899aabbccddeeff"))
+                  (should-not (ebp-sync-buffer client doc eid))
+                  ;; 3. User toggles Read -> Edit without having saved yet.
+                  (should (eq 'accepted
+                              (jetpacs--dispatch
+                               client `(:action "jetpacs.reader.toggle"
+                                        :surface "app:jetpacs.files"
+                                        :args (:path ,true))
+                               toggle)))
+                  (should-not (jetpacs-reader-active-p true))
+                  (should (eq buf (ebp-sync-buffer client doc eid)))
+                  (should-not (equal first-binding
+                                     (plist-get jetpacs-files--edit :binding)))
+                  (let* ((screen (let ((jetpacs-node-id-claims
+                                        (make-hash-table :test #'equal)))
+                                   (jetpacs-files--edit-screen nil)))
+                         (values (jetpacs-files-test--collect screen :value))
+                         (dirties (jetpacs-files-test--collect screen :dirty)))
+                    (should (equal values '("* Inbox\nFirst unsaved line.\n")))
+                    (should (equal dirties '(t))))
+                  ;; 4. Companion opens session 2 and user types a second line, then presses Save.
+                  (ebp-client--handle-edit-open
+                   client (list :document doc :editor_id eid
+                                :session "ffeeddccbbaa99887766554433221100"
+                                :seq 0
+                                :text "* Inbox\nFirst unsaved line.\n"
+                                :cursor 28))
+                  (ebp-client--handle-edit-delta
+                   client (list :document doc :editor_id eid
+                                :session "ffeeddccbbaa99887766554433221100"
+                                :seq 1 :start 28 :del 0
+                                :text "Second line.\n" :len 41))
+                  (should (eq 'accepted
+                              (jetpacs--dispatch
+                               client `(:action "jetpacs.files.save-buffer"
+                                        :surface "app:jetpacs.files"
+                                        :args (:path ,true
+                                               :document ,doc
+                                               :editor-id ,eid
+                                               :binding ,(plist-get jetpacs-files--edit :binding)
+                                               :mtime ,(plist-get jetpacs-files--edit :mtime)
+                                               :dirty t))
+                               save-buf)))
+                  (with-temp-buffer
+                    (insert-file-contents true)
+                    (should (equal (buffer-string)
+                                   "* Inbox\nFirst unsaved line.\nSecond line.\n")))
+                  (let* ((clean-screen (let ((jetpacs-node-id-claims
+                                              (make-hash-table :test #'equal)))
+                                         (jetpacs-files--edit-screen nil))))
+                    (should-not (jetpacs-files-test--collect clean-screen :dirty)))
+                  (jetpacs-files-test--pump)))
+            (jetpacs-reader-reset)
+            (when (buffer-live-p buf)
+              (with-current-buffer buf (set-buffer-modified-p nil))
+              (kill-buffer buf))))))))
+
+(ert-deftest jetpacs-files-reader-toggle-reupgrades-after-widen-and-reader-save ()
+  "Narrowing downgrades to a plain section editor; widening in Reader and
+toggling back to Edit re-upgrades to synchronized editing with any in-Reader
+saved mutations reflected cleanly."
+  (require 'jetpacs-reader)
+  (require 'jetpacs-reader-org)
+  (require 'jetpacs-org-save)
+  (jetpacs-reader-install)
+  (jetpacs-reader-org-register)
+  (jetpacs-files-test--with-tree root
+    (jetpacs-files-test--attached (jetpacs-files-test--sync-client)
+      (let* ((ebp-org-roots (list root))
+             (toggle (gethash "jetpacs.reader.toggle" jetpacs-action-handlers))
+             (f (concat root "outline.org"))
+             (initial "* One\nAlpha\n* Two\nBeta\n")
+             (jetpacs-files--edit nil))
+        (write-region initial nil f nil 'silent)
+        (let* ((true (file-truename f))
+               (buf (find-file-noselect true)))
+          (unwind-protect
+              (cl-letf (((symbol-function 'jetpacs-chrome-push-screen)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'jetpacs-shell-notify) #'ignore)
+                        ((symbol-function 'jetpacs-shell-push)
+                         (lambda (&rest _) 1))
+                        ((symbol-function 'jetpacs-buffer-defer-view-refresh)
+                         #'ignore)
+                        ((symbol-function 'ebp-sync--arm-annotations)
+                         #'ignore))
+                (jetpacs-reader-state-set true :presentation 'reader)
+                (should-not (jetpacs-files--edit-open true "app:jetpacs.files"))
+                ;; Narrow to first subtree and toggle Read -> Edit: downgrades to plain.
+                (with-current-buffer buf
+                  (goto-char (point-min))
+                  (org-narrow-to-subtree))
+                (should (eq 'accepted
+                            (jetpacs--dispatch
+                             client `(:action "jetpacs.reader.toggle"
+                                      :surface "app:jetpacs.files"
+                                      :args (:path ,true))
+                             toggle)))
+                (should-not (plist-get jetpacs-files--edit :document))
+                ;; Toggle Edit -> Read, widen, save an in-Reader mutation, toggle Read -> Edit.
+                (should (eq 'accepted
+                            (jetpacs--dispatch
+                             client `(:action "jetpacs.reader.toggle"
+                                      :surface "app:jetpacs.files"
+                                      :args (:path ,true))
+                             toggle)))
+                (with-current-buffer buf
+                  (widen)
+                  (goto-char (point-max))
+                  (insert "* Three\nGamma\n"))
+                (should (jetpacs-org-save-policy buf))
+                (should (eq 'accepted
+                            (jetpacs--dispatch
+                             client `(:action "jetpacs.reader.toggle"
+                                      :surface "app:jetpacs.files"
+                                      :args (:path ,true))
+                             toggle)))
+                (let ((doc (plist-get jetpacs-files--edit :document))
+                      (eid (plist-get jetpacs-files--edit :editor-id)))
+                  (should doc)
+                  (should (eq buf (ebp-sync-buffer client doc eid)))
+                  (should (string-search "* Three\nGamma\n"
+                                         (plist-get jetpacs-files--edit :seed)))
+                  (should (equal (plist-get jetpacs-files--edit :seed)
+                                 (plist-get jetpacs-files--edit :disk-seed)))))
+            (jetpacs-reader-reset)
+            (when (buffer-live-p buf)
+              (with-current-buffer buf
+                (widen)
+                (set-buffer-modified-p nil))
+              (kill-buffer buf))))))))
 
 (provide 'jetpacs-files-test)
 ;;; jetpacs-files-test.el ends here

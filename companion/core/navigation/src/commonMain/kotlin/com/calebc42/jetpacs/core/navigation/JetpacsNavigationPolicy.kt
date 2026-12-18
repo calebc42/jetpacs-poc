@@ -12,13 +12,18 @@ fun reconcileJetpacsBackStack(
     pairingId: String,
     presentAppSurfaces: Set<String>,
     onboardingRequired: Boolean,
+    defaultAppSurface: String = "app:hub",
 ): List<JetpacsNavKey> {
     if (onboardingRequired) return listOf(JetpacsNavKey.Pairing)
 
-    val root = if ("app:hub" in presentAppSurfaces) {
-        JetpacsNavKey.Surface(pairingId, "app:hub")
-    } else {
-        JetpacsNavKey.Catalog(pairingId)
+    val preferredRoot = defaultAppSurface.takeIf { it.startsWith("app:") } ?: "app:hub"
+    val root = when {
+        preferredRoot in presentAppSurfaces ->
+            JetpacsNavKey.Surface(pairingId, preferredRoot)
+        "app:hub" in presentAppSurfaces ->
+            JetpacsNavKey.Surface(pairingId, "app:hub")
+        else ->
+            JetpacsNavKey.Catalog(pairingId)
     }
 
     val retainedDestinations = buildList {

@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -256,6 +257,8 @@ class DeviceBridge(
     /** SPEC 18.1: (dialog_id, spec) to present; (dialog_id, null) to
      * dismiss. */
     private val onDialogChanged: (String?, JsonObject?) -> Unit = { _, _ -> },
+    /** Optional style-aware dialog hook receiving normalized `dialog`, `sheet`, or `sheet_full`. */
+    private val onDialogStyled: ((String?, JsonObject?, String) -> Unit)? = null,
     /** SPEC 18.2: best-effort toast text. */
     private val onToast: (String) -> Unit = {},
     /** SPEC 18.4: the accepted theme payload (`{dark, colors, syntax}`) to
@@ -327,16 +330,59 @@ class DeviceBridge(
     override val editorConnectionPhase: StateFlow<EditorConnectionPhase>
         get() = _editorConnectionPhase
 
-    private val _experimentalDesignRuntimeEnabled = MutableStateFlow(
+    private val _designRuntimeEnabled = MutableStateFlow(
         platform.settings.designRuntimeEnabled,
     )
-    val experimentalDesignRuntimeEnabled: StateFlow<Boolean>
-        get() = _experimentalDesignRuntimeEnabled
+    val designRuntimeEnabled: StateFlow<Boolean>
+        get() = _designRuntimeEnabled
     private val _rendererInstallation = MutableStateFlow(
-        renderer.installation(_experimentalDesignRuntimeEnabled.value),
+        renderer.installation(_designRuntimeEnabled.value),
     )
     val rendererInstallation: StateFlow<CompanionRendererInstallation>
         get() = _rendererInstallation
+
+    private val _defaultAppSurface = MutableStateFlow(
+        normalizeDefaultAppSurface(platform.settings.defaultAppSurface),
+    )
+    /** The user's chosen startup app surface (`app:*`), defaulting to `app:hub`. */
+    val defaultAppSurface: StateFlow<String>
+        get() = _defaultAppSurface
+
+    fun setDefaultAppSurface(surfaceId: String?) {
+        val normalized = normalizeDefaultAppSurface(surfaceId)
+        platform.settings.defaultAppSurface = normalized
+        _defaultAppSurface.value = normalized
+    }
+
+    private fun normalizeDefaultAppSurface(surfaceId: String?): String {
+        val candidate = surfaceId?.trim().orEmpty()
+        return if (
+            candidate.startsWith("app:") &&
+            candidate.length > 4 &&
+            candidate != "app:jetpacs.app-store" &&
+            candidate != "app:jetpacs.launcher"
+        ) {
+            candidate
+        } else {
+            "app:hub"
+        }
+    }
+
+    private fun syncDefaultAppSurfaceOnAcceptedAction(surface: String, descriptor: JsonObject) {
+        if (surface != "app:jetpacs.app-store") return
+        when (descriptor.stringOr("action")) {
+            "apps.default.set" -> {
+                val target = descriptor.objOrNull("args")?.stringOr("surface")
+                setDefaultAppSurface(target)
+            }
+            "apps.disable", "apps.uninstall" -> {
+                val disabledSurface = descriptor.objOrNull("args")?.stringOr("surface")
+                if (!disabledSurface.isNullOrEmpty() && disabledSurface == _defaultAppSurface.value) {
+                    setDefaultAppSurface("app:hub")
+                }
+            }
+        }
+    }
 
     private val baseConfig = CompanionConfig(
         serverName = "jetpacs-companion",
@@ -351,7 +397,7 @@ class DeviceBridge(
         // SPEC 10.2: what this build's renderer actually honors — derived from
         // the renderer registries (the pin test holds the renderer's
         // dispatch to the same sets), never hand-kept here.
-        surfaceProfiles = renderer.surfaceProfiles(),
+        surfaceProfiles = renderer.surfaceProfiles(platform.settings.designRuntimeEnabled),
         nodeVocabulary = renderer.NODE_VOCABULARY,
         // SPEC 4.5: the one limits object every host advertises (CompanionLimits.kt).
         limits = companionLimits(),
@@ -371,19 +417,19 @@ class DeviceBridge(
      * when the user changed the setting. A concurrently accepted replacement
      * sees the newly published installation and must not be torn down.
      */
-    fun setExperimentalDesignRuntimeEnabled(enabled: Boolean) {
+    fun setDesignRuntimeEnabled(enabled: Boolean) {
         val activeTransport = current
-        val applied = applyExperimentalDesignRuntimeChange(
-            current = _experimentalDesignRuntimeEnabled.value,
+        val applied = applyDesignRuntimeChange(
+            current = _designRuntimeEnabled.value,
             requested = enabled,
             persist = platform.settings::persistDesignRuntimeEnabled,
             publish = {
-                _experimentalDesignRuntimeEnabled.value = it
+                _designRuntimeEnabled.value = it
                 _rendererInstallation.value = renderer.installation(it)
             },
             closeActiveSession = { activeTransport?.runCatching { abort("design runtime changed") } },
         )
-        if (!applied) onToast("Could not save the experimental design setting")
+        if (!applied) onToast("Could not save the design runtime setting")
     }
 
     /** Every accepted connection receives a setting-consistent welcome. */
@@ -806,7 +852,14 @@ class DeviceBridge(
                 // source node's identity path when it sits in a template.
                 else if (activeEngine != null) activeEngine.dispatchAction(
                     surface, forwardedDescriptor, value, injected, sourceId, sourcePath,
-                ) { outcome -> completeOutcome(onOutcome, outcome) }
+                ) { outcome ->
+                    if (outcome is ActionAdmissionOutcome.SafelyAdmitted &&
+                        outcome.evidence == SafeAdmissionEvidence.RemoteAccepted
+                    ) {
+                        syncDefaultAppSurfaceOnAcceptedAction(surface, forwardedDescriptor)
+                    }
+                    completeOutcome(onOutcome, outcome)
+                }
                 else {
                     val target = forwardedDescriptor.stringOr("open_surface")
                     if (target.isNotEmpty()) {
@@ -1291,6 +1344,16 @@ class DeviceBridge(
             platform.settings.completionNarrowing = value
         }
 
+    /** Rich live preview for prose editors: receiver-local presentation,
+     * device-wide and persisted, with no wire member. */
+    private val editorRichModeState = MutableStateFlow(platform.settings.editorRichMode)
+    override val editorRichMode: StateFlow<Boolean> = editorRichModeState.asStateFlow()
+
+    override fun setEditorRichMode(enabled: Boolean) {
+        editorRichModeState.value = enabled
+        platform.settings.editorRichMode = enabled
+    }
+
     // Amendment #171 (R4 review): the tracker's render-facing view as
     // OBSERVED state, keyed like the offers beside it. The composition
     // reads THIS — never the engine — for two structural reasons: the
@@ -1644,6 +1707,27 @@ class DeviceBridge(
         }
     }
 
+    /**
+     * Send a drop-policy contextless action to the live session when READY,
+     * silently dropping if offline or still syncing. Used for receiver-owned
+     * metadata advice (such as the user's installed SVG icon catalog) so Emacs
+     * pickers can surface custom icons without durable queue traffic.
+     */
+    fun notifyContextlessIfReady(action: String, args: JsonObject) {
+        dispatchExecutor.execute {
+            val active = engine ?: return@execute
+            val state = synchronized(active) { active.state }
+            if (state != SessionState.READY) return@execute
+            active.dispatchContextlessAction(
+                buildJsonObject {
+                    put("action", action)
+                    put("when_offline", "drop")
+                },
+                args,
+            ) {}
+        }
+    }
+
     /** The platform's locale-change subscription for the life of [start] to [stop]. */
     @Volatile private var localeObserver: AutoCloseable? = null
 
@@ -1843,7 +1927,11 @@ class DeviceBridge(
         engine.reminderListener = { owner, newSet, priorSet ->
             platform.presentation.scheduleReminders(stores, owner, newSet, priorSet)
         }
-        engine.dialogListener = { id, spec -> onDialogChanged(id, spec) }
+        engine.dialogListener = { id, spec ->
+            val style = if (spec != null) engine.dialogStyle(id) else "dialog"
+            if (onDialogStyled != null) onDialogStyled.invoke(id, spec, style)
+            else onDialogChanged(id, spec)
+        }
         // SPEC 19.4 (T2/LD-5): every inbound edit.apply republishes the
         // shadow, so the on-screen text follows it — before this, s.shadow
         // moved and the display did not, and the next keystroke diffed

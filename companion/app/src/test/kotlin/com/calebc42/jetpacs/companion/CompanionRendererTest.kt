@@ -23,8 +23,35 @@ import org.junit.Test
 
 class CompanionRendererTest {
     @Test
-    fun designRuntimeIsDefaultOffWithoutLeakingJetpacsIntoDialogs() {
+    fun appExplicitlyAdvertisesListEdgesWithEitherRuntimeSetting() {
+        for (enabled in listOf(false, true)) {
+            val app = AndroidCompanionRenderer.surfaceProfiles(enabled).getValue("app") as JsonObject
+            val members = app.getValue("members") as JsonObject
+            val nodes = members.getValue("nodes") as JsonObject
+            val lazy = nodes.getValue("lazy_column") as JsonArray
+            assertTrue(JsonPrimitive("on_start_reached") in lazy)
+            assertTrue(JsonPrimitive("on_end_reached") in lazy)
+            assertEquals((app.getValue("node_types") as JsonArray).size, nodes.size)
+        }
+    }
+
+    @Test
+    fun defaultProfilesInstallDesignForAppsAndDialogsOnly() {
         val profiles = AndroidCompanionRenderer.surfaceProfiles()
+        fun hasDesign(target: String): Boolean =
+            ((profiles.getValue(target) as JsonObject).getValue("extensions") as JsonArray)
+                .any { (it as JsonPrimitive).content == JETPACS_DESIGN_EXTENSION }
+
+        assertTrue(hasDesign("app"))
+        assertTrue(hasDesign("dialog"))
+        assertFalse(hasDesign("notification"))
+        assertFalse(hasDesign("widget"))
+        assertFalse(hasDesign("tile"))
+    }
+
+    @Test
+    fun disabledDesignRuntimeKeepsBaseProfiles() {
+        val profiles = AndroidCompanionRenderer.surfaceProfiles(designRuntimeEnabled = false)
         fun extensions(target: String): Set<String> =
             (((profiles.getValue(target) as JsonObject)
                 .getValue("extensions") as JsonArray))

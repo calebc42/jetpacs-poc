@@ -22,6 +22,8 @@
 (require 'jetpacs-surfaces)
 (require 'jetpacs-widgets)
 (require 'jetpacs-shell)
+(require 'jetpacs-forms)
+(require 'jetpacs-org-forms)
 
 (defconst jetpacs-org-capture-owner "org-mode"
   "Owner of the native Org capture engine and its durable verbs.")
@@ -142,6 +144,57 @@ the abandoned sheet cannot clear a successor's newly stashed share payload."
             (cons prompt (jetpacs-wire-id "capf" prompt)))
           (append (plist-get template :prompts) nil)))
 
+(defun jetpacs-org-capture-infer-prompt-type (prompt)
+  "Infer default `jetpacs-forms' field type from capture PROMPT label."
+  (let ((case-fold-search t))
+    (cond
+     ((string-match-p "\\b\\(date\\|deadline\\|scheduled\\|when\\)\\b" prompt) "date")
+     ((string-match-p "\\b\\(time\\)\\b" prompt) "time")
+     ((string-match-p "\\b\\(tags?\\)\\b" prompt) "org-tags")
+     ((string-match-p "\\b\\(priority\\)\\b" prompt) "org-priority")
+     ((string-match-p "\\b\\(effort\\|duration\\)\\b" prompt) "org-effort")
+     ((string-match-p "\\b\\(url\\|link\\|website\\)\\b" prompt) "url")
+     ((string-match-p "\\b\\(email\\)\\b" prompt) "email")
+     ((string-match-p "\\b\\(price\\|cost\\|amount\\)\\b" prompt) "currency")
+     ((string-match-p "\\b\\(notes?\\|body\\|details?\\|description\\)\\b" prompt)
+      "multiline")
+     (t "text"))))
+
+(defun jetpacs-org-capture-form-id (key)
+  "Return canonical `jetpacs-forms' preset ID for capture template KEY."
+  (format "org-capture:%s" key))
+
+(defun jetpacs-org-capture-form-spec (template)
+  "Build canonical `:schema-version 1' form preset plist for TEMPLATE."
+  (let* ((key (plist-get template :key))
+         (desc (jetpacs-scalar-text
+                (or (plist-get template :description) key)))
+         (pairs (jetpacs-org-capture--field-pairs template)))
+    (list :schema-version 1
+          :id (jetpacs-org-capture-form-id key)
+          :owner jetpacs-org-capture-owner
+          :title (format "Capture: %s" desc)
+          :style "sheet"
+          :submit-label "Capture"
+          :fields
+          (or (mapcar (lambda (cell)
+                        (let ((prompt (car cell))
+                              (fid (cdr cell)))
+                          (list :id fid
+                                :type (jetpacs-org-capture-infer-prompt-type prompt)
+                                :label prompt
+                                :required (equal prompt "Headline"))))
+                      pairs)
+              (list (list :id (jetpacs-wire-id "capf" "Headline")
+                          :type "text"
+                          :label "Headline"))))))
+
+(defun jetpacs-org-capture-sync-form-presets ()
+  "Register all current `org-capture-templates' in `jetpacs-forms' for Form Lab."
+  (dolist (template (jetpacs-org-capture-templates))
+    (ignore-errors
+      (jetpacs-forms-register-preset (jetpacs-org-capture-form-spec template)))))
+
 (defun jetpacs-org-capture--form-body (template)
   "Build the capture field-form sheet body for TEMPLATE."
   (let ((pairs (jetpacs-org-capture--field-pairs template)))
@@ -156,11 +209,19 @@ the abandoned sheet cannot clear a successor's newly stashed share payload."
               :style "title"))
             (mapcar
              (lambda (cell)
-               (jetpacs-text-input
-                (cdr cell)
-                :label (car cell)
-                :value (and (equal (car cell) "Headline")
-                            jetpacs-org-capture--shared-subject)))
+               (let ((inferred (jetpacs-org-capture-infer-prompt-type (car cell))))
+                 (jetpacs-text-input
+                  (cdr cell)
+                  :label (car cell)
+                  :single-line (if (equal inferred "multiline") :json-false t)
+                  :min-lines (and (equal inferred "multiline") 3)
+                  :keyboard (pcase inferred
+                              ("currency" "decimal")
+                              ("url" "url")
+                              ("email" "email")
+                              (_ nil))
+                  :value (and (equal (car cell) "Headline")
+                              jetpacs-org-capture--shared-subject))))
              pairs)
             (list
              (jetpacs-row
@@ -280,16 +341,54 @@ requires the sheet form and therefore is not returned by this helper."
           pairs)))
     (jetpacs-org-capture--submit-values key values params)))
 
+(defun jetpacs-org-capture--value-to-prompt-string (val)
+  "Format validated `jetpacs-forms' value VAL for `ebp-org-capture-run'."
+  (cond
+   ((null val) "")
+   ((stringp val) val)
+   ((eq val t) "yes")
+   ((numberp val) (number-to-string val))
+   ((listp val)
+    (if (and val (cl-every #'stringp val))
+        (concat ":" (string-join val ":") ":")
+      (mapconcat (lambda (x) (format "%s" x)) val ", ")))
+   (t (format "%s" val))))
+
 (defun jetpacs-org-capture--show-form (template params)
-  "Show TEMPLATE's field form; its conclusion runs the capture."
-  (let ((key (plist-get template :key))
-        (pairs (jetpacs-org-capture--field-pairs template)))
-    (jetpacs-org-capture--show-dialog
-     "org-capture-form"
-     (jetpacs-org-capture--form-body template)
-     (lambda (result)
-       (jetpacs-org-capture--submit
-        key pairs (plist-get result :fields) params)))))
+  "Show TEMPLATE's field form; its conclusion runs the capture.
+When the user has customized `org-capture:<key>' in Form Lab (recorded in
+`jetpacs-forms-user-overrides'), open via `jetpacs-forms-open' with
+non-destructive validation; otherwise preserve the direct sheet chain."
+  (jetpacs-org-capture-sync-form-presets)
+  (let* ((key (plist-get template :key))
+         (form-id (jetpacs-org-capture-form-id key))
+         (pairs (jetpacs-org-capture--field-pairs template)))
+    (if (assoc form-id jetpacs-forms-user-overrides)
+        (let ((headline-fid (cdr (assoc "Headline" pairs))))
+          (jetpacs-forms-open
+           form-id
+           :owner jetpacs-org-capture-owner
+           :params params
+           :initial (and headline-fid jetpacs-org-capture--shared-subject
+                         (list (cons headline-fid jetpacs-org-capture--shared-subject)))
+           :on-cancel #'jetpacs-org-capture--clear-shared
+           :on-submit
+           (lambda (validated open-params)
+             (let ((values
+                    (mapcar
+                     (lambda (cell)
+                       (let ((v (plist-get validated
+                                           (intern (concat ":" (cdr cell))))))
+                         (cons (car cell)
+                               (jetpacs-org-capture--value-to-prompt-string v))))
+                     pairs)))
+               (jetpacs-org-capture--submit-values key values open-params)))))
+      (jetpacs-org-capture--show-dialog
+       "org-capture-form"
+       (jetpacs-org-capture--form-body template)
+       (lambda (result)
+         (jetpacs-org-capture--submit
+          key pairs (plist-get result :fields) params))))))
 
 (defun jetpacs-org-capture--show-picker (params)
   "Show the filtered template picker and revalidate its conclusion."

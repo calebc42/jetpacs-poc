@@ -63,6 +63,23 @@
                        (buffer-name buffer) "app:a")))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(ert-deftest jetpacs-org-render-indented-drawers-and-blocks-fold-on-tap ()
+  "Indented drawer and block lines carry `jetpacs.buffer.fold' at column 0 too."
+  (with-temp-buffer
+    (insert "* Heading\n  :PROPERTIES:\n  :ID: x\n  :END:\n  #+begin_src python\n  1\n  #+end_src\n")
+    (org-mode)
+    (goto-char (point-min))
+    (search-forward ":PROPERTIES:")
+    (let ((bol (line-beginning-position)))
+      (should (equal (plist-get (jetpacs-org-render--span-action bol (buffer-name))
+                                :action)
+                     "jetpacs.buffer.fold")))
+    (search-forward "#+begin_src")
+    (let ((bol (line-beginning-position)))
+      (should (equal (plist-get (jetpacs-org-render--span-action bol (buffer-name))
+                                :action)
+                     "jetpacs.buffer.fold")))))
+
 (ert-deftest jetpacs-org-render-drawers-share-controls-and-revalidate-ranges ()
   "Real drawers expose tonal controls; forged extents cannot hide other text."
   (with-temp-buffer
@@ -579,6 +596,35 @@ under a root would hang `insert-file-contents' forever (JA-6 P1-4)."
           (should-not read-attempted))))))
 
 ;;;; Span-action arms
+
+(ert-deftest jetpacs-org-render-links-do-not-capture-following-prose ()
+  "Link actions stop at the link boundary, including punctuation and spaces."
+  (dolist (link '("[[https://example.com][first]]"
+                  "https://example.com" "[[#target][first]]"))
+    (jetpacs-org-render-test--with-file f
+        (concat "Before " link ", after [[https://example.org][second]] tail.\n")
+      (let* ((buf (jetpacs-org-render-test--buffer f))
+             (node (car (jetpacs-org-render buf)))
+             (spans (append (plist-get node :spans) nil)))
+        (dolist (text '("Before " ", after " " tail."))
+          (let ((span (seq-find (lambda (s) (equal (plist-get s :text) text)) spans)))
+            (should span)
+            (should-not (plist-get span :on_tap))
+            (should-not (plist-get span :color))))
+        (should (seq-some (lambda (span) (plist-get span :on_tap)) spans))))))
+
+(ert-deftest jetpacs-org-render-heading-after-link-remains-a-fold-target ()
+  "The heading suffix must not inherit the preceding hyperlink action."
+  (jetpacs-org-render-test--with-file f "* [[https://example.com][Link]] suffix\nBody\n"
+    (let* ((buf (jetpacs-org-render-test--buffer f))
+           (heading (car (jetpacs-org-render buf)))
+           (row (aref (plist-get heading :children) 0))
+           (headline (aref (plist-get row :children) 0))
+           (suffix (seq-find (lambda (s) (equal (plist-get s :text) " suffix"))
+                             (plist-get headline :spans))))
+      (should suffix)
+      (should (equal (plist-get (plist-get suffix :on_tap) :action)
+                     "jetpacs.buffer.fold")))))
 
 (ert-deftest jetpacs-org-render-heading-tap-folds-and-overflow-opens-actions ()
   "Headline text folds; long press narrows; more_vert owns heading actions."
@@ -1260,15 +1306,32 @@ a declining hook falls through, and an edited buffer answers `stale'."
 (require 'jetpacs-org-toolbar)
 
 (ert-deftest jetpacs-org-toolbar-builds-and-shapes ()
-  "The toolbar builds (every item passing the §17.7 builder), carries
-no `:command' ops, one-level menus only, and op-plist long-presses."
+  "The toolbar builds (every item passing the §17.7 builder), splits into
+`top' and `bottom' rails, carries contextual outline/heading items, uses
+one-tap `heading'/`todo' line ops with long-press level menus, and carries
+no `:command' ops."
   (let ((items (jetpacs-org-toolbar)))
     (should (< 10 (length items)))
+    (should (cl-some (lambda (it) (equal (plist-get it :bar) "top")) items))
+    (should (cl-some (lambda (it) (equal (plist-get it :bar) "bottom")) items))
+    (should (cl-some (lambda (it) (equal (plist-get it :context) "outline")) items))
+    (should (cl-some (lambda (it) (equal (plist-get it :context) "heading")) items))
+    (let ((h (cl-find "H" items :key (lambda (it) (plist-get it :label)) :test #'equal))
+          (todo (cl-find "TODO" items :key (lambda (it) (plist-get it :label)) :test #'equal)))
+      (should (equal (plist-get h :line) "heading"))
+      (should (= 6 (length (plist-get (plist-get h :long_press) :menu))))
+      (should (equal (plist-get todo :line) "todo"))
+      (should (= 6 (length (plist-get (plist-get todo :long_press) :menu)))))
     (cl-labels
         ((walk (item)
            (should-not (plist-get item :command))
            (when-let* ((lp (plist-get item :long_press)))
-             (should (plist-get lp :snippet)))
+             (should (or (plist-get lp :snippet)
+                         (plist-get lp :menu)))
+             (dolist (sub (append (plist-get lp :menu) nil))
+               (should-not (plist-get sub :menu))
+               (should-not (plist-get sub :long_press))
+               (walk sub)))
            (dolist (sub (append (plist-get item :menu) nil))
              (should-not (plist-get sub :menu))
              (walk sub))))

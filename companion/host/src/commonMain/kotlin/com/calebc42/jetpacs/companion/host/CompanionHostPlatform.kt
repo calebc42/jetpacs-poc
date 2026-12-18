@@ -101,7 +101,7 @@ interface HostSettings {
     /** Amendment #171: the active completion-narrowing predicate. */
     var completionNarrowing: CompletionNarrowing
 
-    /** Whether the experimental Elisp design runtime is installed. */
+    /** Whether the Elisp design runtime is installed. */
     val designRuntimeEnabled: Boolean
 
     /**
@@ -109,6 +109,24 @@ interface HostSettings {
      * publication and the reconnect follow only a committed write.
      */
     fun persistDesignRuntimeEnabled(enabled: Boolean): Boolean
+
+    /**
+     * Whether Org and Markdown editors draw rich live preview (the default)
+     * rather than literal source: receiver-local, device-wide, persisted.
+     * A platform that does not persist it keeps the default.
+     */
+    var editorRichMode: Boolean
+        get() = true
+        set(@Suppress("UNUSED_PARAMETER") value) {}
+
+    /**
+     * App surface (`app:*`) presented at cold launch instead of `app:hub`,
+     * persisted receiver-locally when the user stars a default launch app in
+     * the Jetpacs Apps menu. Falls back to `app:hub` if the surface is absent.
+     */
+    var defaultAppSurface: String
+        get() = "app:hub"
+        set(@Suppress("UNUSED_PARAMETER") value) {}
 }
 
 /** SPEC §14.2 `clipboard.copy`: the text goes to the system clipboard, and nowhere else. */
@@ -211,7 +229,13 @@ interface HostPresentation {
     fun triggerNotification(notify: JsonObject)
 
     /** SPEC §18.6: present one reminder from the durable effect ledger. */
-    fun postReminder(owner: String, reminderId: String, atMs: Long, payload: JsonObject)
+    fun postReminder(
+        owner: String,
+        reminderId: String,
+        atMs: Long,
+        payload: JsonObject,
+        createdAtMs: Long = System.currentTimeMillis(),
+    )
 
     /** Show, or cancel, the reconnect prompt for a lost authenticated session. */
     fun reconnectNotification(show: Boolean)

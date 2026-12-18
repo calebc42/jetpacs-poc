@@ -288,7 +288,59 @@ untinted surface.")
       ("base.band"
        . ,(jetpacs-design-style
            `(("background_color" . ,(tok "color.secondary"))
-             ("alpha" . ,(num 0.35))))))))
+             ("alpha" . ,(num 0.35)))))
+      ;; Full-bleed editor canvas without heavy outer panel borders.
+      ("base.editor-surface"
+       . ,(jetpacs-design-style
+           `(("background_color" . ,(tok "color.background"))
+             ("content_color" . ,(tok "color.on-background"))
+             ("border_width" . ,(dim 0))
+             ("corner_radius" . ,(dim 0))
+             ("padding_horizontal" . ,(dim 12))
+             ("padding_vertical" . ,(dim 10)))))
+      ;; Slim edge-to-edge toolbar rail for top and keyboard-adjacent strips.
+      ("base.editor-toolbar"
+       . ,(jetpacs-design-style
+           `(("background_color" . ,(tok "color.surface"))
+             ("content_color" . ,(tok "color.on-surface"))
+             ("background_tint" . ,(num 0.05))
+             ("border_width" . ,(dim 0))
+             ("corner_radius" . ,(dim 0))
+             ("padding_horizontal" . ,(dim 6))
+             ("padding_vertical" . ,(dim 4)))))
+      ;; Borderless ghost toolbar button with crisp press/toggle feedback.
+      ("base.editor-toolbar-item"
+       . ,(jetpacs-design-style
+           `(("content_color" . ,(tok "color.on-surface"))
+             ("border_width" . ,(dim 0))
+             ("corner_radius" . ,(tok "radius.control"))
+             ("padding_horizontal" . ,(dim 8))
+             ("padding_vertical" . ,(dim 6))
+             ("min_height" . ,(dim 36)))
+           :rules
+           (list
+            (jetpacs-design-rule
+             "pressed"
+             `(("background_color" . ,(tok "color.secondary"))
+               ("content_color" . ,(tok "color.on-secondary")))
+             :motion "press")
+            (jetpacs-design-rule
+             "selected"
+             `(("background_color" . ,(tok "color.secondary"))
+               ("content_color" . ,(tok "color.on-secondary")))
+             :motion "selection")
+            (jetpacs-design-rule
+             "toggled"
+             `(("background_color" . ,(tok "color.secondary"))
+               ("content_color" . ,(tok "color.on-secondary")))
+             :motion "selection")
+            (jetpacs-design-rule
+             "focused"
+             `(("border_color" . ,(tok "color.primary"))
+               ("border_width" . ,(dim 2)))
+             :motion "quick")
+            (jetpacs-design-rule
+             "disabled" `(("alpha" . ,(num 0.38))) :motion "quick")))))))
 
 (defconst jetpacs-design-baseline-motions
   `(("press" . ,(jetpacs-design-motion 90 "ease-out"))
@@ -395,13 +447,13 @@ untinted surface.")
     ("dropdown.label" . ("typography.label"))
     ("dropdown.popup" . ("base.popup"))
     ("dropdown.item" . ("base.interactive"))
-    ("editor.surface" . ("base.surface"))
+    ("editor.surface" . ("base.editor-surface"))
     ("editor.chromeless" . ("base.screen"))
     ("editor.text" . ("typography.code"))
     ("editor.gutter" . ("typography.metadata" "base.muted"))
     ("editor.placeholder" . ("typography.code" "base.muted"))
-    ("editor.toolbar" . ("base.surface"))
-    ("editor.toolbar-item" . ("base.interactive" "typography.label"))
+    ("editor.toolbar" . ("base.editor-toolbar"))
+    ("editor.toolbar-item" . ("base.editor-toolbar-item" "typography.label"))
     ("editor.sync-status" . ("typography.metadata"))
     ("editor.completion-list" . ("base.popup"))
     ("editor.completion-item" . ("base.interactive"))

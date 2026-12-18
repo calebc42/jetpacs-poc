@@ -7,8 +7,12 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import com.calebc42.ebp.renderer.model.EditorSyncPhase
+import com.calebc42.ebp.wire.ToolbarEdit
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -138,5 +142,50 @@ class JetpacsEditorTest {
         assertEquals(FontWeight(600), span.fontWeight)
         assertEquals(FontStyle.Italic, span.fontStyle)
         assertEquals(TextDecoration.LineThrough, span.textDecoration)
+    }
+
+    @Test
+    fun toolbarItemsPartitionBetweenTopAndBottomAndFollowCursorContext() {
+        val raw = Json.parseToJsonElement(
+            """[
+              {"icon":"table_chart","label":"Table","bar":"top","snippet":"| x |"},
+              {"icon":"tune","label":"Props","bar":"top","context":"heading","snippet":":PROPERTIES:"},
+              {"icon":"more_vert","label":"Org","bar":"top","menu":[
+                {"label":"Insert heading","command":"org-insert-heading-respect-content"},
+                {"label":"Cycle TODO","context":"heading","command":"org-todo"}
+              ]},
+              {"icon":"title","label":"H","bar":"bottom","line":"heading"},
+              {"icon":"format_indent_decrease","bar":"bottom","context":"outline","line":"promote"},
+              {"icon":"percent","label":"[/]","bar":"bottom","context":"heading","snippet":"[/]"}
+            ]""",
+        ) as JsonArray
+        val doc = "* Heading\n  - item\nplain prose"
+
+        // On plain prose: heading/outline controls hide; Org menu keeps only Insert heading.
+        val onProse = ToolbarEdit.caret(doc, 22)
+        val topProse = filterEditorToolbarItems(raw, "top", onProse)
+        val bottomProse = filterEditorToolbarItems(raw, "bottom", onProse)
+        assertEquals(listOf("Table", "Org"), topProse.map { it["label"]!!.jsonPrimitive.content })
+        assertEquals(
+            listOf("Insert heading"),
+            topProse.last()["menu"]!!.jsonArray.map { (it as JsonObject)["label"]!!.jsonPrimitive.content },
+        )
+        assertEquals(listOf("H"), bottomProse.map { it["label"]!!.jsonPrimitive.content })
+
+        // On a list item: outline controls (Promote) appear; heading-only items stay hidden.
+        val onList = ToolbarEdit.caret(doc, 13)
+        val bottomList = filterEditorToolbarItems(raw, "bottom", onList)
+        assertEquals(2, bottomList.size)
+
+        // On a heading: Props, Cycle TODO, Promote, and [/] all appear.
+        val onHeading = ToolbarEdit.caret(doc, 2)
+        val topHeading = filterEditorToolbarItems(raw, "top", onHeading)
+        val bottomHeading = filterEditorToolbarItems(raw, "bottom", onHeading)
+        assertEquals(listOf("Table", "Props", "Org"), topHeading.map { it["label"]!!.jsonPrimitive.content })
+        assertEquals(
+            listOf("Insert heading", "Cycle TODO"),
+            topHeading.last()["menu"]!!.jsonArray.map { (it as JsonObject)["label"]!!.jsonPrimitive.content },
+        )
+        assertEquals(3, bottomHeading.size)
     }
 }

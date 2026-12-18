@@ -35,6 +35,8 @@
 (require 'ebp-sync)
 (require 'ebp-complete)
 (require 'jetpacs-design-lab)
+(require 'jetpacs-form-lab)
+(require 'jetpacs-notification-lab)
 
 (defconst jetpacs-component-catalog-owner "jpcatalog"
   "Owner of the Jetpacs Components catalog surface and actions.")

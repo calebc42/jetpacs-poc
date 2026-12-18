@@ -55,12 +55,15 @@
     "lazy_grid")
   "The 49 implementation-neutral EBP node types (`contract.json').")
 
-(defun jetpacs-register-renderer-extension (extension schema targets)
+(defun jetpacs-register-renderer-extension
+    (extension schema targets &optional stateful-when-present)
   "Install renderer EXTENSION with SCHEMA and target-node TARGETS.
 EXTENSION is a namespaced identifier.  SCHEMA contains rows of the same shape
 as `jetpacs-node-schema'.  TARGETS is an alist from `app', `dialog', or
-`notification' to node-type lists.  Registration replaces an older definition
-of the same extension and refuses ownership or schema collisions."
+`notification' to node-type lists.  Optional STATEFUL-WHEN-PRESENT is an alist
+mapping node-type strings to the member name that makes them stateful.
+Registration replaces an older definition of the same extension and refuses
+ownership or schema collisions."
   (jetpacs-check-identifier extension "renderer extension")
   (unless (string-search "." extension)
     (error "jetpacs: renderer extension %S must be namespaced" extension))
@@ -88,9 +91,16 @@ of the same extension and refuses ownership or schema collisions."
     (dolist (node-type (append old-node-types node-types))
       (setq jetpacs-renderer-extension-node-schema
             (assoc-delete-all node-type
-                             jetpacs-renderer-extension-node-schema)))
+                             jetpacs-renderer-extension-node-schema)
+            jetpacs-renderer-extension-stateful-when-present
+            (assoc-delete-all node-type
+                             jetpacs-renderer-extension-stateful-when-present)))
     (setq jetpacs-renderer-extension-node-schema
           (append schema jetpacs-renderer-extension-node-schema))
+    (dolist (pair stateful-when-present)
+      (when (and (stringp (car-safe pair)) (stringp (cdr-safe pair))
+                 (member (car pair) node-types))
+        (push pair jetpacs-renderer-extension-stateful-when-present)))
     (dolist (target targets)
       (let* ((name (car target))
              (existing (alist-get name jetpacs-renderer-extension-targets))
@@ -690,14 +700,20 @@ Stricter than `jetpacs-node-p', which also accepts `:t'-less sub-specs
   "Whether typed NODE participates in SPEC 14.6 input state.
 The button pair and editor are conditional exactly as on the receiver: a
 button needs an authored `checked', and only a local editor explicitly
-publishing state is a draft."
-  (let ((type (and (jetpacs-root-node-p node) (plist-get node :t))))
-    (and (member type jetpacs-stateful-node-types)
-         (pcase type
-           ((or "button" "icon_button") (plist-member node :checked))
-           ("editor" (and (eq (plist-get node :publish_state) t)
-                           (not (plist-member node :document))))
-           (_ t)))))
+publishing state is a draft.  Installed renderer extensions may also mark
+node types stateful when a named member is present."
+  (let* ((type (and (jetpacs-root-node-p node) (plist-get node :t)))
+         (ext-member (and type
+                          (cdr (assoc type jetpacs-renderer-extension-stateful-when-present)))))
+    (or (and ext-member
+             (plist-member node (intern (concat ":" ext-member)))
+             t)
+        (and (member type jetpacs-stateful-node-types)
+             (pcase type
+               ((or "button" "icon_button") (plist-member node :checked))
+               ("editor" (and (eq (plist-get node :publish_state) t)
+                              (not (plist-member node :document))))
+               (_ t))))))
 
 (defun jetpacs-check-retained-content (content)
   "Signal unless CONTENT is a read-only retained-variant node tree.
@@ -1079,6 +1095,9 @@ carries `id', input state, an editor, a `variant_host', a descriptor with
                  ;; `jetpacs-stateful-node-p' wants `:t' first; a parsed
                  ;; document orders members arbitrarily, so mirror it here.
                  (when (or (member type forbidden-types)
+                           (when-let* ((ext-member
+                                        (cdr (assoc type jetpacs-renderer-extension-stateful-when-present))))
+                             (plist-member value (intern (concat ":" ext-member))))
                            (and (member type jetpacs-stateful-node-types)
                                 (pcase type
                                   ((or "button" "icon_button") (plist-member value :checked))
@@ -1347,9 +1366,17 @@ roles, not a gate.  Attribute validation uses the looser `jetpacs--check-color'
   "Serialize VALUE as compact JSON using `jsonrpc.el' wire sentinels."
   (json-serialize value :false-object :json-false :null-object nil))
 
+(defvar jetpacs--last-wire-bytes nil
+  "One-slot `(VALUE . BYTES)' memo avoiding double serialization per push.")
+
 (defun jetpacs-node-wire-bytes (value)
   "Return the live compact JSON size of VALUE in octets."
-  (string-bytes (jetpacs-node->wire-json value)))
+  (if (and jetpacs--last-wire-bytes
+           (eq value (car jetpacs--last-wire-bytes)))
+      (cdr jetpacs--last-wire-bytes)
+    (let ((bytes (string-bytes (jetpacs-node->wire-json value))))
+      (setq jetpacs--last-wire-bytes (cons value bytes))
+      bytes)))
 
 ;;;; Canonical serialization
 ;;
@@ -1851,16 +1878,23 @@ container needs :shadow-elevation to actually float."
 
 (defun jetpacs-lazy-column (&rest args)
   "A lazily-composed vertical list preserving array order (SPEC §17.3).
-Trailing options: :spacing (dp), :content-padding (dp)."
+Trailing options: :spacing (dp), :content-padding (dp),
+:on-start-reached and :on-end-reached (action descriptors).  Edge hooks
+require explicit target advertisement; callers must gate them before authoring."
   (let* ((split (jetpacs--children-and-opts args "lazy_column"))
          (opts (cdr split))
          (spacing (plist-get opts :spacing))
-         (content-padding (plist-get opts :content-padding)))
+         (content-padding (plist-get opts :content-padding))
+         (on-start (plist-get opts :on-start-reached))
+         (on-end (plist-get opts :on-end-reached)))
+    (when on-start (jetpacs-check-descriptor on-start ":on-start-reached"))
+    (when on-end (jetpacs-check-descriptor on-end ":on-end-reached"))
     (when spacing (jetpacs--check-number spacing ":spacing" 0 nil))
     (when content-padding (jetpacs--check-number content-padding ":content_padding" 0 nil))
     (jetpacs-make-node "lazy_column"
                    :children (jetpacs--as-children (car split))
-                   :spacing spacing :content_padding content-padding)))
+                   :spacing spacing :content_padding content-padding
+                   :on_start_reached on-start :on_end_reached on-end)))
 
 (defun jetpacs-variant (value content)
   "One retained alternative `{value, content}' for `jetpacs-variant-host'."
@@ -3269,8 +3303,14 @@ drawn at both edges of each track segment, active/inactive tinted."
 
 ;;;; Editor + toolbar (§17.4 editor row, §17.7)
 
-(defconst jetpacs--line-ops '("promote" "demote" "move-up" "move-down"))
-(defconst jetpacs--placements '("cursor" "line-start" "block"))
+(defconst jetpacs--line-ops
+  (append (plist-get jetpacs-toolbar-contract :line_ops) nil))
+(defconst jetpacs--placements
+  (append (plist-get jetpacs-toolbar-contract :placements) nil))
+(defconst jetpacs--toolbar-bars
+  (append (plist-get jetpacs-toolbar-contract :bars) nil))
+(defconst jetpacs--toolbar-contexts
+  (append (plist-get jetpacs-toolbar-contract :contexts) nil))
 
 (defun jetpacs--check-snippet (s)
   "Signal unless S is a valid §17.7 snippet string.
@@ -3293,32 +3333,60 @@ closing `}' and is not rescanned."
       (error "jetpacs: snippet must contain at most one ${input:...} token (SPEC 17.7)")))
   s)
 
+(defun jetpacs--check-menu-children (items where)
+  "Validate ITEMS as one-level non-menu ToolbarItems without `:long_press'.
+WHERE names the enclosing keyword for error messages."
+  (unless (or (listp items) (vectorp items))
+    (error "jetpacs-toolbar-item: %s must be a list or vector of items (SPEC 17.7)" where))
+  (let ((seq (append items nil)))
+    (dolist (mi seq)
+      (unless (and (consp mi) (keywordp (car mi)))
+        (error "jetpacs-toolbar-item: %s elements must be ToolbarItems (SPEC 17.7)" where))
+      (when (plist-member mi :menu)
+        (error "jetpacs-toolbar-item: %s item must not itself contain :menu (SPEC 17.7)" where))
+      (when (plist-member mi :long_press)
+        (error "jetpacs-toolbar-item: %s item must not contain :long-press (SPEC 17.7)" where)))
+    (vconcat seq)))
+
 (defun jetpacs--check-long-press (lp)
-  "Signal unless LP is a §17.7 long_press: a plist with exactly one non-menu op."
+  "Validate and canonicalize LP as a §17.7 `long_press' operation plist."
   (unless (and (consp lp) (keywordp (car lp)))
     (error "jetpacs: :long-press must be an operation plist (SPEC 17.7), got %S" lp))
-  (when (plist-member lp :menu)
-    (error "jetpacs: :long-press must not contain a :menu op (SPEC 17.7)"))
+  (when (or (plist-member lp :long_press) (plist-member lp :long-press))
+    (error "jetpacs: :long-press must not nest :long-press (SPEC 17.7)"))
   (let ((present (delq nil (list (and (plist-member lp :snippet) :snippet)
                                  (and (plist-member lp :on_tap) :on_tap)
+                                 (and (plist-member lp :menu) :menu)
                                  (and (plist-member lp :command) :command)
                                  (and (plist-member lp :line) :line)))))
     (unless (= (length present) 1)
-      (error "jetpacs: :long-press must contain exactly one non-menu op (SPEC 17.7)"))
-    (pcase (car present)
-      (:snippet (jetpacs--check-snippet (plist-get lp :snippet)))
-      (:on_tap (jetpacs-check-descriptor (plist-get lp :on_tap) ":on_tap"))
-      (:command (jetpacs-check-identifier (plist-get lp :command) ":command"))
-      (:line (jetpacs-check-enum (plist-get lp :line) jetpacs--line-ops ":line"))))
-  lp)
+      (error "jetpacs: :long-press must contain exactly one operation (SPEC 17.7)"))
+    (let ((copy (copy-sequence lp)))
+      (pcase (car present)
+        (:snippet (jetpacs--check-snippet (plist-get copy :snippet)))
+        (:on_tap (jetpacs-check-descriptor (plist-get copy :on_tap) ":on_tap"))
+        (:menu (plist-put copy :menu
+                          (jetpacs--check-menu-children
+                           (plist-get copy :menu) ":long-press :menu")))
+        (:command (jetpacs-check-identifier (plist-get copy :command) ":command"))
+        (:line (plist-put copy :line
+                          (jetpacs-check-enum (plist-get copy :line)
+                                              jetpacs--line-ops ":line"))))
+      (when (plist-member copy :placement)
+        (plist-put copy :placement
+                   (jetpacs-check-enum (plist-get copy :placement)
+                                       jetpacs--placements ":placement")))
+      copy)))
 
 (cl-defun jetpacs-toolbar-item (&key label icon snippet on-tap menu command line
-                                     placement long-press)
+                                     placement bar context long-press)
   "A ToolbarItem for `jetpacs-editor' :toolbar (SPEC §17.7).
 MUST have LABEL or ICON plus exactly one primary op: :snippet (a string),
 :on-tap (an ActionDescriptor), :menu (a list of non-menu items), :command
-\(an identifier), or :line (promote/demote/move-up/move-down).  Optional
-:placement (cursor/line-start/block) and :long-press (one non-menu op plist)."
+\(an identifier), or :line (an outline/line op).  Optional :placement
+\(cursor/line-start/block), :bar (top/bottom), :context
+\(heading/list/outline/table/selection), and :long-press (one op plist,
+including a one-level :menu)."
   (unless (or label icon)
     (error "jetpacs-toolbar-item: needs :label or :icon (SPEC 17.7)"))
   (when label (jetpacs-require-string label ":label"))
@@ -3333,17 +3401,17 @@ MUST have LABEL or ICON plus exactly one primary op: :snippet (a string),
   (when command (jetpacs-check-identifier command ":command"))
   (when line (setq line (jetpacs-check-enum line jetpacs--line-ops ":line")))
   (when placement (setq placement (jetpacs-check-enum placement jetpacs--placements ":placement")))
-  (when menu
-    (dolist (mi menu)
-      (when (plist-member mi :menu)
-        (error "jetpacs-toolbar-item: a :menu item must not itself contain :menu (SPEC 17.7)"))))
-  (when long-press (jetpacs--check-long-press long-press))
+  (when bar (setq bar (jetpacs-check-enum bar jetpacs--toolbar-bars ":bar")))
+  (when context (setq context (jetpacs-check-enum context jetpacs--toolbar-contexts ":context")))
+  (when menu (setq menu (jetpacs--check-menu-children menu ":menu")))
+  (when long-press (setq long-press (jetpacs--check-long-press long-press)))
   (jetpacs-make-node nil
                  :label label :icon icon
                  :snippet snippet :on_tap on-tap
-                 :menu (and menu (vconcat menu))
+                 :menu menu
                  :command command :line line
-                 :placement placement :long_press long-press))
+                 :placement placement :bar bar :context context
+                 :long_press long-press))
 
 (defun jetpacs--toolbar-has-command-p (items)
   "Non-nil when any ToolbarItem in ITEMS carries a `command' op — at top
@@ -3353,7 +3421,10 @@ level, inside a `menu', or in a `long_press' (SPEC §17.7)."
                  (let ((m (plist-get item :menu)))
                    (and m (jetpacs--toolbar-has-command-p (append m nil))))
                  (let ((lp (plist-get item :long_press)))
-                   (and lp (plist-member lp :command)))))
+                   (and lp (or (plist-member lp :command)
+                               (let ((lpm (plist-get lp :menu)))
+                                 (and lpm (jetpacs--toolbar-has-command-p
+                                           (append lpm nil)))))))))
            items))
 
 (cl-defun jetpacs-editor (id &key document value hint on-save on-enter
@@ -4104,7 +4175,8 @@ The AUTHORITATIVE set for a connection is its welcome `surface_profiles'.")
 
 (defconst jetpacs-dialog-node-types
   (append '("text" "row" "column" "box" "spacer" "divider" "button" "text_input"
-            "editor" "surface")
+            "editor" "surface" "flow_row" "card" "collapsible" "button_group"
+            "tabs" "tab_selector")
           jetpacs-content-node-types jetpacs-input-node-types)
   "The implementation-neutral reference `dialog' node types.
 `surface' is in the set because `shape' and `elevation' live on exactly

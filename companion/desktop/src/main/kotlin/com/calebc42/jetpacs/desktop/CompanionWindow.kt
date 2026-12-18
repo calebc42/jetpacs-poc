@@ -57,6 +57,7 @@ fun CompanionWindow(
             companion.config.endpoint,
             companion.config.waitingDescription,
             companion.userFonts,
+            companion.userIcons,
         )
     }
     // A freshly generated token must be shown before anything else, whatever

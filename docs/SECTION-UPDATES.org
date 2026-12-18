@@ -1,0 +1,56 @@
+#+TITLE: Identified section updates
+
+* Contract and ownership
+EBP amendment 211 defines app-only =surface.patch=. The receiver advertises
+this feature explicitly. Each request names an exact accepted =base_revision=
+and one or more replacements of authored Nodes by document-unique ID. Targets
+cannot overlap. Arguments, metadata, values, semantics, bindings and template
+bodies are not addressable Node positions.
+
+The receiver reconstructs a complete update and uses the existing admission,
+editor reconciliation, draft, persistence and publication path. A stale base,
+invalid resulting tree, exceeded reconstructed frame/depth limit, or failed
+commit leaves the accepted artifact and floor unchanged. Restart restores
+that complete artifact. No second presentation store or patch journal exists.
+
+* Automatic use
+The shared shell first builds and gates its ordinary complete snapshot. On a
+supporting READY session it compares that result with its last acknowledged
+snapshot, chooses the deepest identified sections that cover every change,
+and sends a patch only when it is smaller. Shared chrome gives anonymous
+scaffold body, top-bar, bottom-bar, drawer, FAB and rail slots stable IDs scoped
+by view. Applet-authored IDs and row keys remain authoritative.
+
+This applies to Files and Glasspane without app-specific wire paths. Navigation,
+input reset, metadata/data changes, unsupported structure, reconnect barriers,
+and clients without the feature use complete snapshots. An outstanding send
+has no acknowledged base, so another send uses a full snapshot. Older replies
+cannot replace a newer base. A failed patch schedules one full snapshot recovery;
+a newer send supersedes that recovery. Data mutations invalidate the section
+base. The devtools event ring records =surface.patch= byte counts and timing.
+
+* What this improves
+Unchanged chrome and background views no longer need to cross the wire on an
+ordinary section refresh. Arbitrary authored section shapes, including Org
+rich text and link actions, are supported. Existing bounded reading windows
+and all transport/aggregate limits remain in effect.
+
+This is a transport optimization. It still builds and validates the complete
+candidate; it does not implement partial parsing or bypass durable storage.
+A changed anonymous list shape replaces its nearest identified section, so an
+Org continuation currently replaces the body window. Per-row template/data
+conversion in Glasspane A2 remains a separate optimization. Section replacement
+does not itself prove lower frame latency; device measurements must say which
+workload and build produced them.
+
+* Validation
+Shared section goldens cover replacement, missing/duplicate/overlapping IDs,
+opaque action data, template exclusion and multi-view roots. Endpoint tests
+cover negotiation, exact revision bases, atomic validation, persistence failure,
+restart, reconstructed size limits, and untouched subtree identity. Sender tests
+cover acknowledgement races, fallback, recovery, stable IDs and legacy clients.
+Device measurements and final test totals are recorded in
+[[file:../../jetpacs-baselines/2026-10-30-section-updates/REPORT.org][the section-update baseline report]]. Payloads fell about 82% for the sampled
+reader continuations and 27–35% for Glasspane agenda mode switches. ACK timing
+was mixed. Glasspane action-token reminting still fails connected repeatability
+and limits finer-grained row optimization; that release task remains open.

@@ -639,12 +639,13 @@ upgrading one would leak folded content."
       (setq p (next-single-char-property-change p 'invisible nil end)))
     (>= p end)))
 
-(defun jetpacs-org-render--upgrades ()
+(defun jetpacs-org-render--upgrades (&optional start limit)
   "Upgrade blocks for the current org buffer: sorted (BEG END NODES CELLS).
 Each block replaces [BEG, END) of the Tier-0 line render with native
 NODES costing CELLS table cells.  Elements inside folded (invisible)
 regions are left alone — Tier 0 already drops them, and upgrading would
-leak hidden content."
+leak hidden content.  START and LIMIT restrict upgrades to complete elements
+inside a reading window; the full Org parse still supplies their context."
   (let (out)
     (org-element-map (org-element-parse-buffer 'element)
         '(horizontal-rule table latex-environment paragraph)
@@ -654,9 +655,11 @@ leak hidden content."
           ;; (post-affiliated to visual end): a folded element's :end
           ;; can own a visible trailing blank line past the fold, and
           ;; judging that line visible would leak the folded content.
-          (unless (jetpacs-org-render--element-hidden-p
-                   (org-element-property :post-affiliated el)
-                   (jetpacs-org-render--visual-end el))
+          (unless (or (and start (< beg start))
+                      (and limit (> (jetpacs-org-render--visual-end el) limit))
+                      (jetpacs-org-render--element-hidden-p
+                       (org-element-property :post-affiliated el)
+                       (jetpacs-org-render--visual-end el)))
             (pcase-let
                 ((`(,node ,cells . ,end)
                   (pcase (org-element-type el)
@@ -851,7 +854,10 @@ cannot see."
          ;; relative file links, custom link types and code references
          ;; retain their built-in behavior.  Footnotes were claimed by
          ;; the more-specific arm above.
-         ((org-in-regexp org-link-any-re)
+         ;; Span POS names a character, not a cursor boundary.  Org's
+         ;; default also accepts the position just after a link, which
+         ;; would make the entire following prose run clickable.
+         ((org-in-regexp org-link-any-re nil t)
           ;; A web, mail, phone, message or map link opens on the device
           ;; (EBP #208); every other link still goes through Org.
           (jetpacs-org-link-action
@@ -861,14 +867,14 @@ cannot see."
            (jetpacs-action "jetpacs.org.follow"
                            :args (list :buffer buffer-name :pos pos))))
          ;; Drawer header (or :END:) line: fold affordance.
-         ((and (eq c ?:)
+         ((and (memq c '(?: ?\s ?\t))
                (save-excursion
                  (beginning-of-line)
                  (looking-at-p org-drawer-regexp)))
           (jetpacs-action "jetpacs.buffer.fold"
                           :args (list :buffer buffer-name :pos pos)))
          ;; Block header line: fold affordance.
-         ((and (eq c ?#)
+         ((and (memq c '(?# ?\s ?\t))
                (let ((case-fold-search t))
                  (save-excursion
                    (beginning-of-line)
@@ -881,7 +887,7 @@ cannot see."
          ;; a link inside the headline was already claimed above.
          ((and (eq (char-after (line-beginning-position)) ?*)
                (org-at-heading-p)
-               (not (org-in-regexp org-link-any-re)))
+               (not (org-in-regexp org-link-any-re nil t)))
           (jetpacs-action "jetpacs.org.heading"
                           :args (list :buffer buffer-name :pos pos))))))))
 
@@ -1220,8 +1226,10 @@ wire vocabulary or changing prose paragraph spacing."
           (push node out))))
     (nreverse out)))
 
-(defun jetpacs-org-render (buffer)
+(defun jetpacs-org-render (buffer &optional start limit)
   "Tier-1 render skin for org BUFFER: the Tier-0 line render, upgraded.
+Optional START and LIMIT bound a reading window without narrowing Org's
+semantic context.  Partial native elements retain their source rendering.
 See the module commentary for exactly what upgrades; everything else is
 the untouched Tier-0 output, and any error in the upgrade scan degrades
 to the pure Tier-0 render."
@@ -1248,9 +1256,10 @@ to the pure Tier-0 render."
                 jetpacs-buffer-code-faces))
              (name (buffer-name))
              (upgrades (condition-case nil
-                           (jetpacs-org-render--upgrades)
+                           (jetpacs-org-render--upgrades start limit)
                          (error nil)))
-             (pos (point-min))
+             (pos (max (point-min) (or start (point-min))))
+             (limit (min (point-max) (or limit (point-max))))
              (dropped nil)
              out)
         ;; Supersede this buffer's records ONCE, up front: later chunks
@@ -1259,25 +1268,37 @@ to the pure Tier-0 render."
         ;; records (`jetpacs-buffer-forget-exposed' is first-clear-wins
         ;; inside one `jetpacs-buffer-with-budget' document).
         (jetpacs-buffer-forget-exposed name)
+        (setq jetpacs-buffer-region-end pos)
         (cl-block walk
           (dolist (up upgrades)
             (pcase-let ((`(,beg ,end ,nodes ,cells) up))
-              (when (>= beg pos)
+              (when (and (>= beg pos) (<= end limit))
                 (when (> beg pos)
                   (setq out (nconc out (jetpacs-buffer-render-region
                                         name pos beg
                                         jetpacs-buffer-scroll-position)))
                   ;; A spent budget already captioned itself in Tier-0.
-                  (when (jetpacs-org-render--budget-spent-p)
+                  (when (or (< jetpacs-buffer-region-end beg)
+                            (jetpacs-org-render--budget-spent-p))
                     (cl-return-from walk)))
                 (if (jetpacs-org-render--emit-native-p nodes cells)
-                    (setq out (nconc out nodes))
-                  (setq dropped t)
-                  (cl-return-from walk))
+                    (setq out (nconc out nodes)
+                          jetpacs-buffer-region-end end)
+                  (if jetpacs-buffer-run-chars
+                      ;; A huge table/image cannot make a permanent hole.
+                      ;; Its bounded source remains readable in this window.
+                      (progn
+                        (setq out (nconc out (jetpacs-buffer-render-region
+                                              name beg end
+                                              jetpacs-buffer-scroll-position)))
+                        (when (< jetpacs-buffer-region-end end)
+                          (cl-return-from walk)))
+                    (setq dropped t)
+                    (cl-return-from walk)))
                 (setq pos end))))
-          (when (< pos (point-max))
+          (when (< pos limit)
             (setq out (nconc out (jetpacs-buffer-render-region
-                                  name pos (point-max)
+                                  name pos limit
                                   jetpacs-buffer-scroll-position)))))
         (when dropped
           (setq out (nconc out (list (jetpacs-text

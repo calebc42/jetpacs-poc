@@ -10,7 +10,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSerializable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation3.runtime.NavBackStack
@@ -48,12 +51,14 @@ fun JetpacsNavHost(
     val surfaceIds = surfaceCatalog.surfaceIds
     val settingsRequested by presentation.settingsOpen.collectAsState()
     val surfaceOpenRequest by presentation.surfaceOpenRequest.collectAsState()
+    val defaultAppSurface by bridge.defaultAppSurface.collectAsState()
     val initial = if (onboardingRequired) {
         JetpacsNavKey.Pairing
     } else {
-        JetpacsNavKey.Surface(pairingId, "app:hub")
+        JetpacsNavKey.Surface(pairingId, defaultAppSurface)
     }
     val backStack = rememberJetpacsNavBackStack(initial)
+    var appliedDefaultSurface by remember { mutableStateOf(defaultAppSurface) }
 
     fun replaceStack(keys: List<JetpacsNavKey>) {
         backStack.clear()
@@ -73,18 +78,30 @@ fun JetpacsNavHost(
 
     // A removed surface can survive in platform saved state. Reconcile keys
     // against the durable EBP cache rather than rendering a ghost document.
-    LaunchedEffect(onboardingRequired, pairingId, surfaceCatalog) {
+    LaunchedEffect(onboardingRequired, pairingId, surfaceCatalog, defaultAppSurface) {
         // The cache is loaded off the main thread. Until its completion
         // barrier arrives, an empty ID list says "not loaded", not "removed".
         if (!onboardingRequired && !surfaceCatalog.loaded) return@LaunchedEffect
-        val current = backStack.toList()
+        val previousDefault = appliedDefaultSurface
+        appliedDefaultSurface = defaultAppSurface
+        val rawCurrent = backStack.toList()
+        // When the user changes the default launch app (e.g. from Apps), retire
+        // the old default root sitting underneath so Back from Apps lands
+        // directly in the newly chosen default app rather than the old root.
+        val current = if (previousDefault != defaultAppSurface && rawCurrent.size > 1) {
+            val oldRootKey = JetpacsNavKey.Surface(pairingId, previousDefault)
+            if (rawCurrent.first() == oldRootKey) rawCurrent.drop(1) else rawCurrent
+        } else {
+            rawCurrent
+        }
         val next = reconcileJetpacsBackStack(
             current,
             pairingId,
             surfaceIds.toSet(),
             onboardingRequired,
+            defaultAppSurface,
         )
-        if (next != current) replaceStack(next)
+        if (next != rawCurrent) replaceStack(next)
     }
 
     // SPEC 14.2: this builtin opens receiver-local settings. It does not
@@ -148,7 +165,7 @@ fun JetpacsNavHost(
                     val wasRoot = backStack.size == 1
                     onOnboardingComplete()
                     if (wasRoot) {
-                        replaceStack(listOf(JetpacsNavKey.Surface(pairingId, "app:hub")))
+                        replaceStack(listOf(JetpacsNavKey.Surface(pairingId, defaultAppSurface)))
                     } else {
                         backStack.removeAt(backStack.lastIndex)
                     }

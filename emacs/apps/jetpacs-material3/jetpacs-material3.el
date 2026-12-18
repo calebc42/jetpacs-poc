@@ -23,7 +23,12 @@
 (jetpacs-register-renderer-extension
  jetpacs-material3-extension
  jetpacs-material3-node-schema
- jetpacs-material3-target-node-types)
+ jetpacs-material3-target-node-types
+ '(("material3.split_button" . "checked")
+   ("material3.stepper" . "value")
+   ("material3.rating_bar" . "value")
+   ("material3.chip_input" . "values")
+   ("material3.color_swatches" . "value")))
 
 (defun jetpacs-material3--enum-values (node-type member)
   "Return the enum domain of MEMBER on NODE-TYPE from the typed manifest.
@@ -201,32 +206,195 @@ fans those actions out; MENU-ICON is that toggle's glyph."
                      :menu (and menu (vconcat menu)) :menu_icon menu-icon))
 
 (defconst jetpacs-material3--chronometer-styles
-  '("caption" "body" "title" "headline" "mono")
+  '("caption" "body" "title" "headline" "display" "mono")
   "The text styles a chronometer takes.")
 
 (cl-defun jetpacs-material3-chronometer (base &key count-down style color
-                                              content-description)
+                                              content-description duration-ms
+                                              paused-ms ring label)
   "Build a timer the Companion ticks itself from BASE, with no per-tick push.
 BASE is a Lisp time value or epoch milliseconds: the start of an elapsed
 timer, or with COUNT-DOWN the end it counts down to (held at zero past
-it).  STYLE is a text style (caption, body, title, headline, mono);
-COLOR a role or #hex, as text takes.  CONTENT-DESCRIPTION is spoken
-before the time."
+it).  STYLE is a text style (caption, body, title, headline, display,
+mono); COLOR a role or #hex, as text takes.  DURATION-MS is the optional
+phase/target duration in ms; RING draws a circular progress dial around
+the readout; PAUSED-MS freezes the displayed span while paused; LABEL
+adds a subtitle inside the dial.  CONTENT-DESCRIPTION is spoken before
+the time."
   (let ((ms (if (integerp base)
                 base
-              (truncate (* 1000 (float-time base))))))
+              (truncate (* 1000 (float-time base)))))
+        (dur (and duration-ms
+                  (if (integerp duration-ms)
+                      duration-ms
+                    (truncate duration-ms))))
+        (paused (and paused-ms
+                     (if (integerp paused-ms)
+                         paused-ms
+                       (truncate paused-ms)))))
     (unless (<= 0 ms 253402300799999)
       (error "jetpacs-material3-chronometer: base out of range: %S" base))
+    (when dur
+      (unless (<= 1 dur 253402300799999)
+        (error "jetpacs-material3-chronometer: duration-ms out of range: %S"
+               duration-ms)))
+    (when paused
+      (unless (<= 0 paused 253402300799999)
+        (error "jetpacs-material3-chronometer: paused-ms out of range: %S"
+               paused-ms)))
     (when count-down (jetpacs-check-bool count-down ":count-down"))
+    (when ring (jetpacs-check-bool ring ":ring"))
     (when style
       (setq style (jetpacs-check-enum style jetpacs-material3--chronometer-styles
                                       ":style")))
     (when color (jetpacs-require-string color ":color"))
+    (when label (jetpacs-require-string label ":label"))
     (when content-description
       (jetpacs-require-string content-description ":content-description"))
     (jetpacs-make-node "material3.chronometer" :base_ms ms
                        :count_down count-down :style style :color color
+                       :duration_ms dur :paused_ms paused :ring ring
+                       :label label
                        :content_description content-description)))
+
+(defun jetpacs-material3--check-number (v what min max)
+  "Signal unless V is a finite number within inclusive [MIN, MAX].
+WHAT names the checked member for diagnostics.  A `jetpacs-ref' passes."
+  (if (jetpacs-ref-p v)
+      v
+    (unless (and (numberp v)
+                 (not (and (floatp v) (isnan v)))
+                 (< -1.0e+INF v 1.0e+INF))
+      (error "jetpacs-material3: %s must be a finite number, got %S" what v))
+    (when (and min (< v min))
+      (error "jetpacs-material3: %s must be >= %s, got %S" what min v))
+    (when (and max (> v max))
+      (error "jetpacs-material3: %s must be <= %s, got %S" what max v))
+    v))
+
+(cl-defun jetpacs-material3-stepper
+    (id value &key min max step label unit supporting-text is-error on-change enabled)
+  "Build a stateful Material 3 numeric stepper with ID and initial VALUE.
+MIN and MAX bound the value; STEP (default 1) sets each increment/decrement.
+LABEL names the field, UNIT appends a short suffix, SUPPORTING-TEXT and
+IS-ERROR show helper or validation feedback, ON-CHANGE dispatches with the
+updated number as `args.value', and ENABLED controls interaction."
+  (jetpacs-check-identifier id ":id")
+  (jetpacs-material3--check-number value ":value" -1000000000 1000000000)
+  (when min (jetpacs-material3--check-number min ":min" -1000000000 1000000000))
+  (when max (jetpacs-material3--check-number max ":max" -1000000000 1000000000))
+  (when step (jetpacs-material3--check-number step ":step" 0.001 1000000))
+  (when label (jetpacs-require-string label ":label"))
+  (when unit (jetpacs-require-string unit ":unit"))
+  (when supporting-text (jetpacs-require-string supporting-text ":supporting-text"))
+  (when is-error (jetpacs-check-bool is-error ":is-error"))
+  (when on-change (jetpacs-check-descriptor on-change ":on-change"))
+  (when enabled (jetpacs-check-bool enabled ":enabled"))
+  (jetpacs-make-node "material3.stepper"
+                     :id id :value value :min min :max max :step step
+                     :label label :unit unit :supporting_text supporting-text
+                     :is_error is-error :on_change on-change :enabled enabled))
+
+(cl-defun jetpacs-material3-rating-bar
+    (id value &key max allow-half allow-zero icon label supporting-text
+        is-error on-change enabled)
+  "Build a stateful Material 3 rating bar with ID and initial numeric VALUE.
+MAX (1..10, default 5) sets the glyph count; ALLOW-HALF permits 0.5 steps;
+ALLOW-ZERO permits clearing to 0; ICON overrides the default `star' glyph.
+LABEL, SUPPORTING-TEXT, IS-ERROR, ON-CHANGE, and ENABLED configure field UX."
+  (jetpacs-check-identifier id ":id")
+  (jetpacs-material3--check-number value ":value" 0 10)
+  (when max (jetpacs-check-integer max ":max" 1 10))
+  (when allow-half (jetpacs-check-bool allow-half ":allow-half"))
+  (when allow-zero (jetpacs-check-bool allow-zero ":allow-zero"))
+  (when icon (jetpacs-check-identifier icon ":icon"))
+  (when label (jetpacs-require-string label ":label"))
+  (when supporting-text (jetpacs-require-string supporting-text ":supporting-text"))
+  (when is-error (jetpacs-check-bool is-error ":is-error"))
+  (when on-change (jetpacs-check-descriptor on-change ":on-change"))
+  (when enabled (jetpacs-check-bool enabled ":enabled"))
+  (jetpacs-make-node "material3.rating_bar"
+                     :id id :value value :max max
+                     :allow_half allow-half :allow_zero allow-zero
+                     :icon icon :label label :supporting_text supporting-text
+                     :is_error is-error :on_change on-change :enabled enabled))
+
+(cl-defun jetpacs-material3-chip-option (value &key label icon color)
+  "Build one curated suggestion option for `jetpacs-material3-chip-input'.
+VALUE is the non-empty token string; LABEL, ICON, and COLOR customize display."
+  (jetpacs-require-string value ":value")
+  (when (string-empty-p value)
+    (error "jetpacs-material3-chip-option: :value must be non-empty"))
+  (when label (jetpacs-require-string label ":label"))
+  (when icon (jetpacs-check-identifier icon ":icon"))
+  (when color (jetpacs-require-string color ":color"))
+  (jetpacs-make-node nil :value value :label label :icon icon :color color))
+
+(cl-defun jetpacs-material3-chip-input
+    (id values &key options allow-add single-select label hint supporting-text
+        is-error on-change enabled)
+  "Build a stateful Material 3 multi-token chip field with ID and VALUES.
+VALUES is a sequence or list of selected non-empty strings.  OPTIONS supplies
+`jetpacs-material3-chip-option' entries; ALLOW-ADD enables custom token entry;
+SINGLE-SELECT restricts selection to at most one chip.  LABEL, HINT,
+SUPPORTING-TEXT, IS-ERROR, ON-CHANGE, and ENABLED configure field UX."
+  (jetpacs-check-identifier id ":id")
+  (let ((vec (vconcat values)))
+    (mapc (lambda (tok)
+            (unless (and (stringp tok) (not (string-empty-p tok)))
+              (error "jetpacs-material3-chip-input: every value must be a non-empty string, got %S"
+                     tok)))
+          vec)
+    (when allow-add (jetpacs-check-bool allow-add ":allow-add"))
+    (when single-select (jetpacs-check-bool single-select ":single-select"))
+    (when label (jetpacs-require-string label ":label"))
+    (when hint (jetpacs-require-string hint ":hint"))
+    (when supporting-text (jetpacs-require-string supporting-text ":supporting-text"))
+    (when is-error (jetpacs-check-bool is-error ":is-error"))
+    (when on-change (jetpacs-check-descriptor on-change ":on-change"))
+    (when enabled (jetpacs-check-bool enabled ":enabled"))
+    (jetpacs-make-node "material3.chip_input"
+                       :id id :values vec
+                       :options (and options (vconcat options))
+                       :allow_add allow-add :single_select single-select
+                       :label label :hint hint :supporting_text supporting-text
+                       :is_error is-error :on_change on-change :enabled enabled)))
+
+(cl-defun jetpacs-material3-color-swatch (value color &key label)
+  "Build one swatch item for `jetpacs-material3-color-swatches'.
+VALUE is the swatch identifier; COLOR is a role or `#hex' token; LABEL names
+the swatch for accessibility and tooltips."
+  (jetpacs-check-identifier value ":value")
+  (jetpacs-require-string color ":color")
+  (when (string-empty-p color)
+    (error "jetpacs-material3-color-swatch: :color must be non-empty"))
+  (when label (jetpacs-require-string label ":label"))
+  (jetpacs-make-node nil :value value :color color :label label))
+
+(cl-defun jetpacs-material3-color-swatches
+    (id value swatches &key allow-clear label supporting-text is-error
+        on-change enabled)
+  "Build a stateful Material 3 color-swatch picker with ID, VALUE, and SWATCHES.
+VALUE is the selected swatch identifier (or empty string when cleared);
+SWATCHES is a non-empty list of `jetpacs-material3-color-swatch' items.
+ALLOW-CLEAR permits deselecting to empty string.  LABEL, SUPPORTING-TEXT,
+IS-ERROR, ON-CHANGE, and ENABLED configure field UX."
+  (jetpacs-check-identifier id ":id")
+  (unless (stringp value)
+    (error "jetpacs-material3-color-swatches: :value must be a string, got %S" value))
+  (unless swatches
+    (error "jetpacs-material3-color-swatches: swatches must be non-empty"))
+  (when allow-clear (jetpacs-check-bool allow-clear ":allow-clear"))
+  (when label (jetpacs-require-string label ":label"))
+  (when supporting-text (jetpacs-require-string supporting-text ":supporting-text"))
+  (when is-error (jetpacs-check-bool is-error ":is-error"))
+  (when on-change (jetpacs-check-descriptor on-change ":on-change"))
+  (when enabled (jetpacs-check-bool enabled ":enabled"))
+  (jetpacs-make-node "material3.color_swatches"
+                     :id id :value value :swatches (vconcat swatches)
+                     :allow_clear allow-clear :label label
+                     :supporting_text supporting-text :is_error is-error
+                     :on_change on-change :enabled enabled))
 
 (defun jetpacs-material3-chrome-fab-menu (items)
   "Build the shell FAB menu from normalized chrome ITEMS."

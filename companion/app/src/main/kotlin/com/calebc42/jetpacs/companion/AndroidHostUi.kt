@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import com.calebc42.jetpacs.companion.host.fonts.PickedFontFile
 import com.calebc42.jetpacs.companion.host.fonts.UserFonts
+import com.calebc42.jetpacs.companion.host.icons.PickedIconFile
+import com.calebc42.jetpacs.companion.host.icons.UserIcons
 import com.calebc42.jetpacs.companion.host.ui.HostUiPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,6 +66,7 @@ internal class AndroidHostUi(context: Context) : HostUiPlatform {
     @Composable
     override fun LeadingSettings(bridge: com.calebc42.jetpacs.companion.host.DeviceBridge) {
         EngineFlavor.LeadingSettings(bridge)
+        OverlaySettingsSection(app as? JetpacsApplication)
     }
 
     @Composable
@@ -74,6 +77,8 @@ internal class AndroidHostUi(context: Context) : HostUiPlatform {
     override val offersSetup: Boolean get() = EngineFlavor.offersSetup
 
     override val userFonts: UserFonts? get() = (app as? JetpacsApplication)?.userFonts
+
+    override val userIcons: UserIcons? get() = (app as? JetpacsApplication)?.userIcons
 
     @Composable
     override fun rememberFontFilePicker(onPicked: (PickedFontFile?) -> Unit): (() -> Unit)? {
@@ -89,5 +94,24 @@ internal class AndroidHostUi(context: Context) : HostUiPlatform {
             }
         }
         return { launcher.launch(AndroidUserFonts.pickerMimeTypes) }
+    }
+
+    @Composable
+    override fun rememberIconFilePicker(onPicked: (List<PickedIconFile>) -> Unit): (() -> Unit)? {
+        val current = rememberUpdatedState(onPicked)
+        val scope = rememberCoroutineScope()
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isEmpty()) {
+                current.value(emptyList())
+            } else {
+                scope.launch {
+                    val files = withContext(Dispatchers.IO) {
+                        uris.mapNotNull { uri -> AndroidUserIcons.read(app, uri) }
+                    }
+                    current.value(files)
+                }
+            }
+        }
+        return { launcher.launch(AndroidUserIcons.pickerMimeTypes) }
     }
 }

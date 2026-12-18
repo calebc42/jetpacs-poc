@@ -124,7 +124,7 @@ class EmacsUnixDialerTest {
                     emacs.handshakeToReady(companion, token(companion))
                     delays.clear()
                     // The design-runtime toggle reconnects on purpose.
-                    companion.bridge.setExperimentalDesignRuntimeEnabled(!companion.settings.designRuntimeEnabled)
+                    companion.bridge.setDesignRuntimeEnabled(!companion.settings.designRuntimeEnabled)
                     ScriptedEmacs.accept(server).use { again -> again.handshakeToReady(companion, token(companion)) }
                 }
                 assertTrue("no backoff after a Companion-initiated close: $delays", delays.isEmpty())

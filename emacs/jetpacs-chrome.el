@@ -881,6 +881,27 @@ it into that screen's error card.  Returns the ids used."
           (puthash id t jetpacs-node-id-claims))))
     ids))
 
+(defun jetpacs-chrome--section-ids (node view)
+  "Give NODE's anonymous scaffold slots stable section identities for VIEW.
+Authored IDs always win.  IDs depend on the view and slot, never list indices;
+row keys and input identities remain exactly as the applet authored them."
+  (if (not (and (jetpacs-client)
+                (jetpacs-feature-advertised-p "surface.patch" :app))) node
+    (jetpacs-shell-scaffold-apply
+     node
+     (lambda (scaffold)
+       (let ((out (copy-sequence scaffold)))
+         (dolist (slot '(:body :top_bar :bottom_bar :drawer :fab :rail))
+           (let ((child (plist-get out slot)))
+             (when (and (jetpacs-root-node-p child) (not (plist-get child :id)))
+               (setq out
+                     (plist-put out slot
+                                (jetpacs-with-attrs
+                                 child :id (jetpacs-claim-node-id
+                                            (jetpacs-wire-id
+                                             "section" (format "%s/%s" view slot)))))))))
+         out)))))
+
 (defun jetpacs-chrome--gate-signature ()
   "Snapshot the live session facts that make a cached view gate-valid."
   (when-let* ((client (jetpacs-client)))
@@ -1092,6 +1113,7 @@ snapshot required by SPEC 13.2."
                              (setq n (jetpacs-chrome--join-app-fab surface id n))
                              (setq n (jetpacs-chrome--join-globals
                                       surface n globals))
+                             (setq n (jetpacs-chrome--section-ids n id))
                              ;; A targeted refresh still runs the visible
                              ;; builder.  When its authored node is structurally
                              ;; unchanged under the same gate signature, reuse
@@ -1284,6 +1306,34 @@ requires the id to still be ON the surface's live stack, so a back
 truncation or pop revokes without bookkeeping here; stale rows are
 inert and swept when their owner tears down.")
 
+(defvar jetpacs-chrome--delegated-owners (make-hash-table :test #'equal)
+  "SURFACE -> list of (SCREEN-ID . OWNER) component delegations.
+Like `jetpacs-chrome--guests', an entry admits OWNER's actions on
+SURFACE only while SCREEN-ID is live on SURFACE's stack, without
+altering SCREEN-ID's own screen owner.")
+
+(defun jetpacs-chrome-delegate-owner (surface-or-owner screen-id owner)
+  "Authorize OWNER's component actions while SCREEN-ID is live on stack.
+SURFACE-OR-OWNER names the host surface.  SCREEN-ID retains its host
+screen ownership; delegation applies only while SCREEN-ID is on the
+surface's live stack."
+  (jetpacs-check-identifier screen-id "host screen id")
+  (jetpacs-check-identifier owner "delegated owner")
+  (let* ((surface (jetpacs-shell--resolve-surface surface-or-owner))
+         (pair (cons screen-id owner))
+         (rows (gethash surface jetpacs-chrome--delegated-owners)))
+    (unless (member pair rows)
+      (puthash surface (cons pair rows) jetpacs-chrome--delegated-owners))
+    pair))
+
+(defun jetpacs-chrome-undelegate-owner (surface-or-owner screen-id owner)
+  "Revoke OWNER's component delegation on SCREEN-ID of SURFACE-OR-OWNER."
+  (let* ((surface (jetpacs-shell--resolve-surface surface-or-owner))
+         (pair (cons screen-id owner))
+         (rows (gethash surface jetpacs-chrome--delegated-owners)))
+    (when rows
+      (puthash surface (remove pair rows) jetpacs-chrome--delegated-owners))))
+
 (defun jetpacs-chrome-guest-screen-id (owner id)
   "Return the sanctioned-guest wire id for OWNER's screen ID.
 This is the public counterpart of `jetpacs-chrome-push-screen''s S4
@@ -1328,16 +1378,16 @@ off S4 guests."
              s)))))))
 
 (defun jetpacs-chrome--guest-delegate-p (owner surface)
-  "Non-nil when OWNER has a guest screen live on SURFACE's stack.
+  "Non-nil when OWNER has a live guest or delegated screen on SURFACE.
 THE `jetpacs-guest-delegation-function': validity derives from the
-stack, never from the table alone."
-  (when-let* ((rows (gethash surface jetpacs-chrome--guests))
-              (stack (gethash surface jetpacs-chrome--stacks)))
-    (cl-some (lambda (row)
-               (and (equal (cdr row) owner)
-                    (cl-member (car row) stack :key #'car :test #'equal)
-                    t))
-             rows)))
+stack, never from the tables alone."
+  (when-let* ((stack (gethash surface jetpacs-chrome--stacks)))
+    (let ((live-p (lambda (row)
+                    (and (equal (cdr row) owner)
+                         (cl-member (car row) stack :key #'car :test #'equal)
+                         t))))
+      (or (cl-some live-p (gethash surface jetpacs-chrome--guests))
+          (cl-some live-p (gethash surface jetpacs-chrome--delegated-owners))))))
 
 (defun jetpacs-chrome-sweep-guests (owner)
   "Remove OWNER's guest screens from every foreign stack; repush touched.
@@ -1345,6 +1395,12 @@ The S4 teardown half: without it a stranded guest survives its app's
 unload as a rebuilt error card on the HOST's surface.  Rides
 `jetpacs-teardown-functions' and `jetpacs-chrome-remove', so both the
 session-teardown and the live-unregister paths sweep."
+  (maphash
+   (lambda (surface rows)
+     (let ((kept (cl-remove-if (lambda (r) (equal (cdr r) owner)) rows)))
+       (unless (equal kept rows)
+         (puthash surface kept jetpacs-chrome--delegated-owners))))
+   jetpacs-chrome--delegated-owners)
   (maphash
    (lambda (surface rows)
      (let ((mine (cl-remove-if-not (lambda (r) (equal (cdr r) owner))
@@ -1534,6 +1590,7 @@ live-unregister path arrives here, not through session teardown."
     (remhash surface jetpacs-chrome--stacks)
     (remhash surface jetpacs-chrome--view-cache)
     (remhash surface jetpacs-chrome--guests)
+    (remhash surface jetpacs-chrome--delegated-owners)
     (when (stringp surface-or-owner)
       (unless (string-search ":" surface-or-owner)
         (jetpacs-chrome-sweep-guests surface-or-owner)))
@@ -1654,7 +1711,8 @@ primary, leaking every secondary surface's stack — the leaked stack
 pins builder closures and answers a later drill with false success."
   (dolist (surface jetpacs-teardown-surfaces)
     (remhash surface jetpacs-chrome--stacks)
-    (remhash surface jetpacs-chrome--view-cache)))
+    (remhash surface jetpacs-chrome--view-cache)
+    (remhash surface jetpacs-chrome--delegated-owners)))
 
 (defun jetpacs-chrome-reset-cache ()
   "Forget every reusable composed view."

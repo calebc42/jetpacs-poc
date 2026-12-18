@@ -20,5 +20,8 @@
 (defvar jetpacs-renderer-extension-targets nil
   "Installed renderer node sets as (TARGET . NODE-TYPES).")
 
+(defvar jetpacs-renderer-extension-stateful-when-present nil
+  "Installed stateful extension rules as (TYPE . MEMBER-NAME).")
+
 (provide 'jetpacs-renderer-registry)
 ;;; jetpacs-renderer-registry.el ends here

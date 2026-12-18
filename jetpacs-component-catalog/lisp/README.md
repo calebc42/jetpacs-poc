@@ -174,6 +174,13 @@ process-local draft and re-validated, an invalid edit leaves the last valid
 draft in place and reports in a status slot that is always present, and the
 inert Source editor still reads one closed data form without evaluation.
 
+## Form Lab & Notification Lab
+
+Alongside Design Lab, the module registers two sibling interactive authoring labs:
+
+- **Jetpacs Form Lab** (`jpforms`) — inspects, customizes, previews, dry-runs, and authors `:schema-version 1` `jetpacs-forms` dialogs and bottom sheets (including user overrides and `:org-property` drawer fields).
+- **Jetpacs Notification Lab** (`jpnotifs`) — inspects, customizes, previews, dry-runs, and authors `:schema-version 1` `jetpacs-notifications` presets and standalone specs across live `notification:*` shade surfaces (SPEC §18.5), scheduled `reminders.set` alarms (SPEC §18.6), and in-app snackbars/toasts (SPEC §18), with an inline simulated Android shade card, `{{var}}` sample playground, `RemoteInput` inline-reply round-trip testing, and inert Lisp Source editing.
+
 Run its focused authoring gates from the repository root:
 
 ```sh

@@ -1,0 +1,114 @@
+#+TITLE: Large documents in Files
+
+Files opens large Org documents with the same registered reader used for small
+files. Typography, links, tables, heading actions, toolbar and folding belong
+to that reader. File size does not select a separate outline interface or force
+source pagination for reading. Applets keep ownership of their reader adapters.
+
+For the stock Org reader, large documents render only the selected visibility.
+Folded bodies stay in Emacs and are omitted from the surface until unfolded
+through the usual heading action. Retained hidden visibility variants and idle
+prewarming are disabled for these documents. No fixed heading depth or new
+outline buttons are imposed. Ordinary Org cycling controls what becomes visible.
+
+* Reading continuation
+Large stock-reader documents now use bounded overlapping reading windows.
+Continue reading at the bottom loads the next region; Earlier content loads
+preceding content. These controls sit inside the existing Org reader, without
+page numbers or a separate outline. Stable source keys keep overlapping rows
+at their current screen positions. Each window considers up to 80 visible
+source fragments. Physical lines up to 4096 characters stay intact; longer
+lines split into fragments of at most 1024 characters, preferring whitespace
+boundaries. Byte and span budgets can end a window sooner.
+The next window resumes from source actually admitted to the surface.
+
+Folded subtrees do not consume the visible-fragment allowance. Org's full
+semantic context remains available: the reader does not narrow the buffer to
+pretend partial Babel blocks are complete. Native upgrades are used when the
+complete element fits; oversized tables remain reachable as formatted source
+across windows. A single element that cannot fit even one fragment reports the
+source-editing fallback explicitly. Continuation checks the current document,
+buffer revision and starting position before changing its reading anchor.
+
+On receivers explicitly advertising the EBP list-edge hooks, scrolling beyond
+an edge requests the next or previous window automatically. Unchanged requests
+are deduplicated; layout and restored scroll positions do not trigger loading.
+Explicit controls remain available for accessibility and older clients. See
+[[file:LIST-CONTINUATION-PROPOSAL.org][the negotiated list-edge contract and implementation]].
+
+* Bounded source editing
+Edit as text uses a source fallback when the whole document exceeds editor
+limits. Each excerpt is at most 4096 characters and 60 lines, preferring line
+boundaries. First, Previous, Next, Last and a page-number field reach every
+excerpt. The page index is cached until the buffer revision changes.
+
+Edit page opens a local native editor. Save replaces that region and writes the
+complete file with its existing encoding and required pre-write transforms.
+A draft may grow to 8192 characters; successful saves repaginate the document.
+Back abandons the draft. Buffer or disk changes invalidate the draft. A failed
+pre-write transform rolls back the buffer replacement. Refresh picks up live
+buffer changes; disk changes must first be reconciled in Emacs. The toolbar's
+Show reader action returns to the familiar reader.
+
+The source fallback does not interpret partial Babel blocks as executable
+semantic objects. Existing reader-specific structured actions keep their own
+validation. The engine also provides a bounded region-draft helper for future
+semantic editing actions; it is not a new paragraph-editing interface.
+
+* Limits and remaining work
+=jetpacs-document-max-bytes= defaults to 64 MiB and bounds on-disk input loaded
+into Emacs. This configurable memory guard is separate from native editor and
+transport limits. Binary files are refused; source containing non-scalar raw
+bytes can be read with replacements but cannot be edited through that excerpt.
+
+Normal Org folding still builds a complete candidate. Negotiated section
+updates now send only changed identified sections when that saves bytes; see
+[[file:SECTION-UPDATES.org][the section transport contract]]. No SQL cache is introduced. Org
+fontification and element parsing can still inspect the full engine buffer.
+Very large unfolded sections remain subject to line/node/frame budgets, with
+bounded continuation windows. Automatic edge loading requires the new
+explicitly negotiated receiver hooks.
+Glasspane demand loading and performance require separate adapter qualification.
+
+Next, preserve this familiar UI while adding editing of complete semantic
+units and reducing repeated parsing and building work.
+Headings, paragraphs, lists, tables and source blocks need stable identity and
+revision checks, preserving drawers, whitespace and Babel context. Oversized
+units retain a bounded fallback. SQL can be evaluated separately for offline
+indexes once cache invalidation and reconnect ownership are defined.
+
+* Save transport
+Synchronized editors using inline toolbar items save through a small
+=jetpacs.files.save-buffer= action carrying binding and disk stamp, without a
+full-text value. Native toolbar readiness gates dispatch while synchronization
+is not ready. Plain editors retain EBP's full-value on_save behavior. Registered
+toolbar identifier strings retain the legacy Save path; migration is outstanding.
+
+* Verification
+Automatic continuation is verified through real forward/backward tablet
+gestures and native UI tests for layout silence, duplicate suppression,
+restoration, nested lists, viewport retention and themed rich text. See
+[[file:../../jetpacs-baselines/2026-10-30-automatic-continuation/REPORT.org][the automatic-continuation report]], including the desktop test-run limitation.
+
+The continuation-focused buffer/Org-render/reader suite passes 101 tests. The
+tablet reached all 1600 fixture rows across 39 windows, with forward viewport
+retention and no source edits. Normal paragraphs and hidden long URL targets
+have dedicated coverage. The final aggregate run completed 103 ERT suites
+(2723 tests) with zero unexpected results and no sibling runner failures.
+See [[file:../../jetpacs-baselines/2026-10-30-reader-continuation/REPORT.org][the continuation checks and their limits]].
+
+The Files/document/Org reader suite passes 103 tests, including existing-reader
+reuse, normal folding, no hidden variant preparation, exact region replacement,
+and persistence/conflict guards. The aggregate Elisp runner and warning-as-error
+foundation compilation also passed. See [[file:../../jetpacs-baselines/2026-10-30-large-org-reader/REPORT.org][the large-reader tablet checks]].
+
+Earlier source-fallback checks saved an edited final page of a 1.1 MB Wikipedia
+fixture and verified the full-file hash after reopen. A synchronized Save
+carried 266 argument bytes with no full-text value. See [[file:../../jetpacs-baselines/2026-10-30-paged-documents/REPORT.org][the earlier editing evidence]].
+These checks are not release qualification.
+
+* Section transport
+Shared chrome now supplies stable section IDs and the shell can send negotiated
+=surface.patch= replacements against an acknowledged revision. Continuation
+replaces the bounded body window while retaining unchanged chrome and views.
+See [[file:SECTION-UPDATES.org][section update behavior and recovery]]. Full snapshots remain the fallback.

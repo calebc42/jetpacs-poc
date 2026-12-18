@@ -4,6 +4,8 @@ package com.calebc42.jetpacs.desktop
 import com.calebc42.jetpacs.companion.host.CompanionProcess
 import com.calebc42.jetpacs.companion.host.fonts.UserFontStore
 import com.calebc42.jetpacs.companion.host.fonts.UserFonts
+import com.calebc42.jetpacs.companion.host.icons.UserIconStore
+import com.calebc42.jetpacs.companion.host.icons.UserIcons
 import com.calebc42.jetpacs.companion.host.CompanionTransport
 import com.calebc42.jetpacs.companion.host.LoopbackTcpTransport
 import com.calebc42.jetpacs.companion.host.DeviceBridge
@@ -39,6 +41,8 @@ class DesktopCompanion private constructor(
     val keychainReports: List<String>,
     /** The user's own fonts under the data directory, installed before the window opens. */
     val userFonts: UserFonts,
+    /** The user's own SVG icons under the data directory, installed before the window opens. */
+    val userIcons: UserIcons,
 ) {
     /** What the transport is doing; `Listening(port)` carries an ephemeral port. */
     val transportStatus: StateFlow<TransportStatus> get() = bridge.transportStatus
@@ -57,6 +61,7 @@ class DesktopCompanion private constructor(
     companion object {
         const val SETTINGS_FILE = "settings.properties"
         const val FONTS_DIRECTORY = "fonts"
+        const val ICONS_DIRECTORY = "icons"
         private const val SHUTDOWN_MILLIS = 5_000L
 
         suspend fun create(
@@ -78,6 +83,10 @@ class DesktopCompanion private constructor(
                 DesktopFonts.fileLoader,
                 platform.log,
             ).also { it.install() }
+            val userIcons = UserIcons(
+                UserIconStore(config.dataDirectory.resolve(ICONS_DIRECTORY)),
+                platform.log,
+            ).also { it.install() }
             // LD-11: an eighth of the heap is the image retention budget, as on Android.
             ImageCache.configure(Runtime.getRuntime().maxMemory() / 8)
             val process = CompanionProcess.create(
@@ -94,7 +103,8 @@ class DesktopCompanion private constructor(
                 TransportProfile.LOOPBACK_TCP -> LoopbackTcpTransport(config.port, platform.log)
                 TransportProfile.EMACS_UNIX -> EmacsUnixDialer(config.socket!!, platform.log)
             }
-            val bridge = DeviceBridge(
+            lateinit var bridge: DeviceBridge
+            bridge = DeviceBridge(
                 platform = platform,
                 renderer = DesktopCompanionRenderer,
                 transport = chosenTransport,
@@ -103,18 +113,28 @@ class DesktopCompanion private constructor(
                 onSurfaceChanged = presentation.onSurfaceChanged,
                 onReadyConnectionChanged = { disconnectedAtEpochMs ->
                     database.pairingDao().setReadyDisconnectedAt(pairing.pairingId.value, disconnectedAtEpochMs)
+                    if (disconnectedAtEpochMs == null) {
+                        bridge.notifyContextlessIfReady(
+                            "jetpacs.icons.sync",
+                            UserIcons.syncPayload(userIcons.catalog.value),
+                        )
+                    }
                 },
                 onAppSurfaceCacheLoaded = presentation.onAppSurfaceCacheLoaded,
                 // SPEC 15.1: storage failure and queue exhaustion MUST reach the user.
                 onQueueProblem = { message -> toasts.show("EBP queue: $message") },
                 onDialogChanged = presentation.onDialogChanged,
+                onDialogStyled = presentation::updateDialog,
                 onToast = toasts::show,
                 onTheme = presentation.onTheme,
                 onPieMenuChanged = presentation.onPieMenuChanged,
                 onOpenSurface = presentation.onOpenSurface,
                 onOpenSettings = presentation.onOpenSettings,
             )
-            return DesktopCompanion(config, pairing, process, bridge, toasts, settings, reports, userFonts)
+            userIcons.onSync = { catalog ->
+                bridge.notifyContextlessIfReady("jetpacs.icons.sync", UserIcons.syncPayload(catalog))
+            }
+            return DesktopCompanion(config, pairing, process, bridge, toasts, settings, reports, userFonts, userIcons)
         }
     }
 }

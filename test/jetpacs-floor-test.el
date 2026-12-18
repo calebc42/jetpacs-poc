@@ -2030,3 +2030,37 @@ continuation pumped inside a build does not inherit it."
 
 (provide 'jetpacs-floor-test)
 ;;; jetpacs-floor-test.el ends here
+
+(ert-deftest jetpacs-floor-list-edges-require-explicit-members ()
+  (should-not (jetpacs-node-member-advertised-p "lazy_column" "on_end_reached"))
+  (jetpacs-floor-test--with-client
+      (client :profiles '(:app (:node_types ["lazy_column"] :builtins [] :features [] :extensions [])))
+    (should-not (jetpacs-node-member-advertised-p "lazy_column" "on_end_reached"))
+    (should (jetpacs-node-member-advertised-p "lazy_column" "spacing")))
+  (jetpacs-floor-test--with-client
+      (client :profiles '(:app (:node_types ["lazy_column"] :builtins [] :features [] :extensions []
+                               :members (:universal [] :nodes (:lazy_column ["children" "on_end_reached"])
+                                         :semantics [] :surface []))))
+    (should (jetpacs-node-member-advertised-p "lazy_column" "on_end_reached"))
+    (should-not (jetpacs-node-member-advertised-p "lazy_column" "on_start_reached"))))
+
+(ert-deftest jetpacs-floor-list-edge-send-gates-check-both-analysis-paths ()
+  (let ((node (jetpacs-lazy-column
+               (jetpacs-text "Visible")
+               :on-end-reached (jetpacs-action "demo.next"))))
+    (jetpacs-floor-test--with-client
+        (client :profiles '(:app (:node_types ["lazy_column" "text"] :builtins [] :features [] :extensions [])))
+      (should-error (jetpacs-shell--gate-spec client "app:demo" node nil))
+      (should-error (jetpacs-shell--gate-spec
+                     client "app:demo" node nil (jetpacs-shell--analyze-spec node))))))
+
+(ert-deftest jetpacs-floor-advertised-list-edge-send-gates-admit-both-paths ()
+  (let ((node (jetpacs-lazy-column (jetpacs-text "Visible")
+                                 :on-end-reached (jetpacs-action "demo.next"))))
+    (jetpacs-floor-test--with-client
+        (client :profiles '(:app (:node_types ["lazy_column" "text"] :builtins [] :features [] :extensions []
+                                 :members (:universal [] :nodes (:lazy_column ["children" "on_end_reached"]
+                                                               :text ["text"])
+                                           :semantics [] :surface []))))
+      (jetpacs-shell--gate-spec client "app:demo" node nil)
+      (jetpacs-shell--gate-spec client "app:demo" node nil (jetpacs-shell--analyze-spec node)))))

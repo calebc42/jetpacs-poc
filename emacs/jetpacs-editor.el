@@ -143,6 +143,14 @@ displaced holder restored by `jetpacs-editor-unregister'."
            thereis (jetpacs-editor--call
                     adapter #'jetpacs-editor-adapter-toolbar path)))
 
+(defun jetpacs-editor-toolbar-for (path)
+  "Return the mode toolbar the editor adapters compose for PATH, or nil.
+The public form of the Files toolbar seam, for an app that hosts its
+own editor over a slice of PATH (a subtree, say) and wants the toolbar
+the Files editor shows.  Synchronized-only items are omitted unless the
+caller binds `jetpacs-files-editor-context' with a `:document'."
+  (jetpacs-editor--files-toolbar path))
+
 (defun jetpacs-editor--files-actions (path)
   "Return all mode-specific top-bar actions for PATH."
   (cl-loop for adapter in (jetpacs-editor-adapters-for path)

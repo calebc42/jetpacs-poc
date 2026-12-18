@@ -5,12 +5,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ExperimentalElispDesignRuntimeTest {
+class ElispDesignRuntimeTest {
     @Test
     fun changePersistsThenPublishesThenClosesTheActiveSession() {
         val events = mutableListOf<String>()
 
-        val applied = applyExperimentalDesignRuntimeChange(
+        val applied = applyDesignRuntimeChange(
             current = false,
             requested = true,
             persist = {
@@ -29,7 +29,7 @@ class ExperimentalElispDesignRuntimeTest {
     fun persistenceFailureLeavesConfigurationAndSessionUntouched() {
         val events = mutableListOf<String>()
 
-        val applied = applyExperimentalDesignRuntimeChange(
+        val applied = applyDesignRuntimeChange(
             current = false,
             requested = true,
             persist = {
@@ -48,7 +48,7 @@ class ExperimentalElispDesignRuntimeTest {
     fun unchangedSettingDoesNotPersistOrReconnect() {
         val events = mutableListOf<String>()
 
-        val applied = applyExperimentalDesignRuntimeChange(
+        val applied = applyDesignRuntimeChange(
             current = true,
             requested = true,
             persist = {

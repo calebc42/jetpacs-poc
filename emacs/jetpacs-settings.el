@@ -41,6 +41,18 @@
 (defconst jetpacs-settings-surface "jetpacs.settings"
   "The settings root surface (owner and surface name).")
 
+(defvar jetpacs-user-icons nil
+  "Alist of `(SLUG . NAME)' custom SVG icons reported by the Companion.
+Receiver-owned presentation metadata synchronized via `jetpacs.icons.sync'
+when a session reaches READY or when the user adds, renames, or deletes
+`.svg' files in Jetpacs Settings -> Icons.")
+
+(defun jetpacs-settings--reset-user-icons ()
+  "Clear `jetpacs-user-icons' on session/test state reset."
+  (setq jetpacs-user-icons nil))
+
+(add-hook 'jetpacs-reset-functions #'jetpacs-settings--reset-user-icons)
+
 (defvar jetpacs-settings-registry nil
   "Alist of (TITLE . ENTRIES); each entry (SYMBOL . PLIST).
 PLIST keys: :label, :after-set, :render (a nullary node builder that
@@ -667,11 +679,14 @@ and satellites an init file of one's own would hold."
     (apply #'jetpacs-lazy-column (jetpacs-settings--hub-cards)))
    :on-refresh (jetpacs-action "settings.refresh")))
 
-(defun jetpacs-settings-refresh ()
-  "Re-push the settings surface (deferred; safe from dispatch)."
+(defun jetpacs-settings-refresh (&optional surface)
+  "Re-push the settings surface (and optional SURFACE; safe from dispatch)."
   (jetpacs-flow-continue
    (lambda ()
-     (ignore-errors (jetpacs-shell-push jetpacs-settings-surface)))))
+     (ignore-errors (jetpacs-shell-push jetpacs-settings-surface))
+     (when (and (stringp surface)
+                (not (equal surface jetpacs-settings-surface)))
+       (ignore-errors (jetpacs-shell-push surface))))))
 
 ;;;; The one-live-settings-dialog slot (§3 step 2: foundation-owned)
 ;;
@@ -704,7 +719,7 @@ dialogs whose Save is a remote action conclude through
 
 ;;;; Actions and state handlers
 
-(defun jetpacs-settings--action-set (args _params)
+(defun jetpacs-settings--action-set (args params)
   "Apply the allowlisted setting and wire value named by ARGS."
   (let* ((name (plist-get args :name))
          (sym (and (stringp name) (intern-soft name)))
@@ -713,10 +728,10 @@ dialogs whose Save is a remote action conclude through
         'rejected
       (jetpacs-settings-apply-wire sym (plist-get args :value)
                                    (plist-get (cdr entry) :after-set))
-      (jetpacs-settings-refresh)
+      (jetpacs-settings-refresh (plist-get params :surface))
       'accepted)))
 
-(defun jetpacs-settings--action-reset (args _params)
+(defun jetpacs-settings--action-reset (args params)
   "Reset the allowlisted setting named by ARGS to its standard value."
   (let* ((name (plist-get args :name))
          (sym (and (stringp name) (intern-soft name)))
@@ -725,7 +740,7 @@ dialogs whose Save is a remote action conclude through
         'rejected
       (jetpacs-settings-reset sym (plist-get (cdr entry) :after-set)
                               (jetpacs-settings--entry-label entry))
-      (jetpacs-settings-refresh)
+      (jetpacs-settings-refresh (plist-get params :surface))
       'accepted)))
 
 (defun jetpacs-settings-watch-toggle (sym id &optional after-set)
@@ -758,6 +773,47 @@ through their submit action instead."
   "Schedule a refresh of the current settings screen."
   (jetpacs-settings-refresh)
   'accepted)
+
+(defun jetpacs-settings--valid-icon-slug-p (slug)
+  "Non-nil when SLUG is a bounded `snake_case' icon identifier."
+  (and (stringp slug)
+       (<= 1 (length slug) 64)
+       (string-match-p "\\`[a-z][a-z0-9_]*\\'" slug)))
+
+(defun jetpacs-settings--action-icons-sync (args _params)
+  "Synchronize `jetpacs-user-icons' from the Companion's `:icons' list."
+  (let ((raw (plist-get args :icons)))
+    (if (not (and (plist-member args :icons)
+                  (or (vectorp raw) (proper-list-p raw))))
+        'rejected
+      (catch 'malformed
+        (let ((seen (make-hash-table :test #'equal))
+              parsed)
+          (dolist (item (append raw nil))
+            (unless (and (proper-list-p item) (cl-evenp (length item)))
+              (throw 'malformed 'rejected))
+            (let ((slug (plist-get item :slug))
+                  (name (plist-get item :name)))
+              (unless (and (jetpacs-settings--valid-icon-slug-p slug)
+                           (stringp name)
+                           (not (string-empty-p (string-trim name))))
+                (throw 'malformed 'rejected))
+              (unless (gethash slug seen)
+                (puthash slug t seen)
+                (push (cons slug (string-trim name)) parsed))))
+          (setq parsed
+                (sort parsed (lambda (a b) (string-lessp (car a) (car b)))))
+          (unless (equal parsed jetpacs-user-icons)
+            (setq jetpacs-user-icons parsed)
+            (jetpacs-flow-continue
+             (lambda ()
+               (ignore-errors (jetpacs-shell-push jetpacs-settings-surface))
+               (dolist (entry (jetpacs-shell-roots))
+                 (let ((surface (car entry)))
+                   (when (and (string-prefix-p "app:" surface)
+                              (not (equal surface jetpacs-settings-surface)))
+                     (ignore-errors (jetpacs-shell-push surface))))))))
+          'accepted)))))
 
 (with-jetpacs-owner "jetpacs.settings"
   (jetpacs-chrome-define-root jetpacs-settings-surface "home"
@@ -793,6 +849,8 @@ through their submit action instead."
                    :doc "Open the app's own settings")
 (jetpacs-defaction "settings.refresh" #'jetpacs-settings--action-refresh
                    :doc "Refresh the current settings screen")
+(jetpacs-defaction "jetpacs.icons.sync" #'jetpacs-settings--action-icons-sync
+                   :doc "Synchronize the Companion's installed user SVG icon catalog")
 
 (defun jetpacs-settings-drawer-entry ()
   "The drawer's Settings entry — a single tap opens the settings hub."

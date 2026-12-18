@@ -29,7 +29,12 @@ class CompanionPresentation {
     // predecessor's typed fields, SPEC 18.1), and the StateFlow's
     // equality-conflation can never swallow a re-show whose id and spec
     // are structurally identical to what is already on screen.
-    data class DialogShow(val id: String, val spec: JsonObject, val epoch: Long)
+    data class DialogShow(
+        val id: String,
+        val spec: JsonObject,
+        val epoch: Long,
+        val style: String = "dialog",
+    )
     private var dialogEpoch = 0L
     private val _dialogs = MutableStateFlow<List<DialogShow>>(emptyList())
     /** SPEC 18.1: every outstanding dialog, oldest first; each later one
@@ -88,12 +93,18 @@ class CompanionPresentation {
     /** SPEC 18.1: (id, spec) shows a dialog over the outstanding ones;
      * (id, null) concludes that one dialog and leaves the others standing.
      * A null id clears them all. */
-    val onDialogChanged: (String?, JsonObject?) -> Unit = { id, spec ->
+    fun updateDialog(id: String?, spec: JsonObject?, style: String = "dialog") {
+        val normalizedStyle = if (style == "sheet" || style == "sheet_full") style else "dialog"
         _dialogs.value = when {
             id == null -> emptyList()
             spec == null -> _dialogs.value.filterNot { it.id == id }
-            else -> _dialogs.value.filterNot { it.id == id } + DialogShow(id, spec, ++dialogEpoch)
+            else -> _dialogs.value.filterNot { it.id == id } +
+                DialogShow(id, spec, ++dialogEpoch, normalizedStyle)
         }
+    }
+
+    val onDialogChanged: (String?, JsonObject?) -> Unit = { id, spec ->
+        updateDialog(id, spec, "dialog")
     }
 
     /** SPEC 18.4: the accepted theme payload, or null for the native scheme. */

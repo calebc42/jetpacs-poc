@@ -739,7 +739,32 @@
   ;; snippet: a ${input:} inside another token's prompt body is not double-counted
   (should (jetpacs-toolbar-item :label "L" :snippet "${input:pre ${input:X}}"))
   ;; only the 3-char $${ escapes; $$${input:X} then a real token = one token
-  (should (jetpacs-toolbar-item :label "L" :snippet "$$${input:X}${input:Y}")))
+  (should (jetpacs-toolbar-item :label "L" :snippet "$$${input:X}${input:Y}"))
+  ;; amendment #213: split bars, cursor context, heading line ops, and long-press menu
+  (should (jetpacs-toolbar-item :icon "title" :label "H"
+                                :bar "bottom" :line "heading"
+                                :long-press
+                                (list :menu (list (jetpacs-toolbar-item
+                                                   :label "H 1" :line "heading-1")))))
+  (should (jetpacs-toolbar-item :icon "format_indent_decrease"
+                                :bar "bottom" :context "outline"
+                                :line "promote"))
+  (should-error (jetpacs-toolbar-item :label "L" :snippet "x" :bar "side"))
+  (should-error (jetpacs-toolbar-item :label "L" :snippet "x" :context "word"))
+  ;; nested menu or nested long_press inside long_press is rejected
+  (should-error (jetpacs-toolbar-item
+                 :label "H" :line "heading"
+                 :long-press (list :menu (list (jetpacs-toolbar-item
+                                                :label "Sub"
+                                                :menu (list (jetpacs-toolbar-item
+                                                             :label "X" :snippet "x")))))))
+  ;; command inside a long_press menu still requires :document
+  (should-error (jetpacs-editor
+                 "e" :toolbar
+                 (list (jetpacs-toolbar-item
+                        :label "H" :line "heading"
+                        :long-press (list :menu (list (jetpacs-toolbar-item
+                                                       :label "Cmd" :command "cmd"))))))))
 
 ;;;; Byte-parity: Visualization nodes (widgets.golden 56-58, JW-5)
 
@@ -968,17 +993,17 @@
 
 (ert-deftest jetpacs-widgets/profile-gating ()
   "jetpacs-check-profile / -node-types gate emitted types to the target (§16.2)."
-  ;; EBP is the 49-node base; the selected design layer contributes five.
+  ;; EBP is the 49-node base; the selected design layer contributes eleven.
   (should (= (length jetpacs-app-node-types) 49))
-  (should (= (length jetpacs-dialog-node-types) 32))
+  (should (= (length jetpacs-dialog-node-types) 38))
   (should (= (length jetpacs-notification-node-types) 6))
   (should (= (length jetpacs-widget-node-types) 15))
   (should (equal (sort (copy-sequence jetpacs-app-node-types) #'string<)
                  (sort (copy-sequence jetpacs-node-types) #'string<)))
   (should (= (length (append jetpacs-app-node-types
                              (jetpacs-renderer-target-node-types 'app)))
-             ;; 49 core + 7 jetpacs.material3 nodes (fab, chronometer added).
-             56))
+             ;; 49 core + 11 jetpacs.material3 nodes.
+             60))
   ;; post-audit: a data key named "t" inside opaque args/meta is NOT a node type
   (should (jetpacs-check-profile
            (jetpacs-button "Go" (jetpacs-action "foo.bar" :args '(:t "note"))) 'app))
@@ -1006,9 +1031,12 @@
   ;; the class of drift a pin test exists to catch, so it now pins the
   ;; agreeing direction.
   (should (jetpacs-check-profile (jetpacs-editor "e" :document "doc:x") 'dialog))
-  (should-error (jetpacs-check-profile (jetpacs-tabs (list (jetpacs-tab-item "A"))
-                                                     (list (jetpacs-text "1")))
-                                       'dialog))
+  (should (jetpacs-check-profile (jetpacs-tabs (list (jetpacs-tab-item "A"))
+                                               (list (jetpacs-text "1")))
+                                 'dialog))
+  (should-error (jetpacs-check-profile
+                 (jetpacs-scaffold :body (jetpacs-text "1"))
+                 'dialog))
   (should (jetpacs-check-profile (jetpacs-checkbox "c") 'dialog))
   ;; app (39) allows everything, incl. nested
   (should (jetpacs-check-profile (jetpacs-scaffold :body (jetpacs-chart nil)) 'app))

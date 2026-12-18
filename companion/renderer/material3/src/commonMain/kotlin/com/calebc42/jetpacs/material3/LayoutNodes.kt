@@ -19,6 +19,7 @@
 //   org-specific promote/demote does not.
 package com.calebc42.jetpacs.material3
 
+import com.calebc42.ebp.renderer.compose.listEdgeActions
 import com.calebc42.ebp.wire.IdentityPath
 import com.calebc42.ebp.renderer.model.vocabulary.BooleanOrAuto
 import com.calebc42.ebp.renderer.model.vocabulary.NodeProperties
@@ -1220,7 +1221,15 @@ internal fun RenderLazyColumn(node: JsonObject, ctx: RenderCtx, m: Modifier) {
     }
     LazyColumn(
         state = listState,
-        modifier = m.fillMaxSize(),
+        modifier = m.fillMaxSize().listEdgeActions(
+            presentationIdentity = ctx.path,
+            onStart = p[LazyColumnMembers.OnStartReached],
+            onEnd = p[LazyColumnMembers.OnEndReached],
+            isScrolling = { listState.isScrollInProgress },
+            canScrollBackward = { listState.canScrollBackward },
+            canScrollForward = { listState.canScrollForward },
+            dispatch = { ctx.action(it) },
+        ),
         contentPadding = PaddingValues(
             (safeDp((p[LazyColumnMembers.ContentPadding]?.toDouble() ?: 0.0)) ?: 0f).dp),
         verticalArrangement = Arrangement.spacedBy(itemSpacing)) {
@@ -1533,6 +1542,10 @@ internal fun RenderCollapsible(node: JsonObject, ctx: RenderCtx, m: Modifier) {
     val onLongTap = p[CollapsibleMembers.OnLongTap]
     val chevron by animateFloatAsState(
         targetValue = if (expanded) 0f else -90f, label = "chevron")
+    // Nothing to fold: a disclosure that toggles nothing is a dead control,
+    // so a childless section keeps the chevron's slot (siblings still align)
+    // but draws no chevron and offers no toggle.
+    val foldable = !p[CollapsibleMembers.Children].isNullOrEmpty()
     Column(modifier = m.fillMaxWidth()) {
         val headerRow: @Composable (Boolean, () -> Unit) -> Unit = { isOpen, close ->
             Row(
@@ -1542,22 +1555,25 @@ internal fun RenderCollapsible(node: JsonObject, ctx: RenderCtx, m: Modifier) {
                     .ebpSemantics(
                         node = node,
                         onAction = { ctx.action(it) },
-                        stateOverride = SemanticStateOverride(expanded = expanded),
+                        stateOverride = if (foldable) SemanticStateOverride(expanded = expanded)
+                            else SemanticStateOverride(),
                     )
                     .then(
                     when {
                         isOpen -> Modifier.clickable(onClick = close)
                         onLongTap != null -> Modifier.combinedClickable(
-                            onClick = { expanded = !expanded },
+                            onClick = { if (foldable) expanded = !expanded },
                             onLongClick = { ctx.action(onLongTap) },
                         )
-                        else -> Modifier.clickable { expanded = !expanded }
+                        foldable -> Modifier.clickable { expanded = !expanded }
+                        else -> Modifier
                     })) {
-                Icon(
+                if (foldable) Icon(
                     IconMap.get("keyboard_arrow_down"),
                     contentDescription = if (expanded) "Collapse" else "Expand",
                     modifier = Modifier.padding(4.dp)
                         .graphicsLayer { rotationZ = chevron })
+                else Spacer(Modifier.width(32.dp))
                 header?.let { RenderNode(it, ctx.child(it, 0, "header")) }
             }
         }

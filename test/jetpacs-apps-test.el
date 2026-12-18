@@ -18,7 +18,10 @@
   (declare (indent 0))
   `(let ((jetpacs-apps--registry nil)
          (jetpacs-apps--current nil)
+         (jetpacs-apps--current-route nil)
          (jetpacs-apps--unavailable nil)
+         (jetpacs-apps-default-app nil)
+         (jetpacs-apps-persist-default-function nil)
          (jetpacs-apps-core-dock-items
           (lambda (_surface) jetpacs-apps-test--core))
          (jetpacs-apps-core-drawer-rows nil)
@@ -1004,6 +1007,147 @@ id is refused at registration, and unregistering drops the claim."
     (jetpacs-apps-unregister "claimer2")
     (should-not (jetpacs--owner-of "app" "claimer"))
     (should-not (assoc "claimer2" jetpacs-apps--registry))))
+
+(ert-deftest jetpacs-apps-default-launch-app-toggles-seeds-and-clears ()
+  "`apps.default.set' sets, persists, seeds, and clears the default launch app."
+  (jetpacs-apps-test--env
+    (let (persisted notified)
+      (setq jetpacs-apps-persist-default-function
+            (lambda (val) (push val persisted)))
+      (cl-letf (((symbol-function 'jetpacs-shell-notify)
+                 (lambda (msg &rest _) (push msg notified))))
+        (jetpacs-defapp "glasspane" :label "Glasspane"
+                        :surfaces '("glasspane")
+                        :home-route "agenda"
+                        :destinations
+                        '((:key "agenda" :label "Agenda" :verb "gp.agenda")))
+        (should (eq (jetpacs-apps--action-set-default nil nil) 'rejected))
+        (should (eq (jetpacs-apps--action-set-default '(:app "ghost") nil)
+                    'rejected))
+        (should (eq (jetpacs-apps--action-set-default
+                     '(:app "glasspane" :surface "app:glasspane")
+                     '(:surface "app:jetpacs.app-store"))
+                    'accepted))
+        (should (equal jetpacs-apps-default-app "glasspane"))
+        (should (equal persisted '("glasspane")))
+        (should (equal jetpacs-apps--current "glasspane"))
+        (should (equal jetpacs-apps--current-route "agenda"))
+        (let ((json (jetpacs-node->canonical-json
+                     (jetpacs-apps--card
+                      (assoc "glasspane" jetpacs-apps--registry)))))
+          (should (string-search "Default launch app" json))
+          (should (string-search "star_filled" json)))
+        ;; Clearing restores the native Jetpacs hub default.
+        (should (eq (jetpacs-apps--action-set-default
+                     '(:app "" :surface "app:hub")
+                     '(:surface "app:jetpacs.app-store"))
+                    'accepted))
+        (should-not jetpacs-apps-default-app)
+        (should (equal persisted '(nil "glasspane")))))))
+
+(ert-deftest jetpacs-apps-drawer-flat-and-per-destination-drawer-filter ()
+  "`:drawer-flat' flattens app drawer rows and `:drawer nil' omits bar-only ones."
+  (jetpacs-apps-test--env
+    (should-error
+     (jetpacs-defapp "bad" :surfaces '("bad") :drawer-flat 'maybe))
+    (should-error
+     (jetpacs-defapp "bad2" :surfaces '("bad2")
+                     :destinations
+                     '((:key "one" :label "One" :verb "bad2.one"
+                        :drawer 'sometimes))))
+    (should-error
+     (jetpacs-defapp "bad3" :surfaces '("bad3")
+                     :destinations
+                     '((:key "one" :label "One" :verb "bad3.one"
+                        :section 42))))
+    (with-jetpacs-owner "flatapp"
+      (jetpacs-defaction "flatapp.handoff" (lambda (_a _p) 'accepted)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'jetpacs-owned-surface-p)
+                   (lambda (surface owner)
+                     (and (equal owner "flatapp")
+                          (equal surface "app:flatapp")))))
+          (jetpacs-defapp
+           "flatapp" :label "FlatApp" :icon "menu_book"
+           :surfaces '("flatapp") :chrome 'primary :dock-core nil
+           :drawer-flat t :home-route "agenda"
+           :destinations
+           '((:key "agenda" :label "Agenda" :verb "flatapp.agenda"
+              :bar t :drawer nil)
+             (:key "projects" :label "Projects" :verb "flatapp.projects"
+              :bar t :drawer nil)
+             (:key "review" :label "Review" :verb "flatapp.review"
+              :bar t :drawer t)
+             (:key "archive" :label "Archive" :verb "flatapp.archive"
+              :bar nil :drawer t)
+             (:key "vault" :label "Vault Files" :verb "flatapp.handoff"
+              :open-surface "app:jetpacs.files" :bar nil :drawer t)))
+          (jetpacs-apps-seed-current "flatapp" "projects")
+          (let* ((bar-labels (jetpacs-apps-test--labels
+                              (jetpacs-apps-dock-items "app:flatapp")))
+                 (rows (jetpacs-apps-destination-rows))
+                 (drawer-json (jetpacs-node->canonical-json
+                               (jetpacs-apps-drawer "app:flatapp"))))
+            (should (equal bar-labels '("Agenda" "Projects" "Review")))
+            ;; Three flat rows (Review, Archive, Vault Files), no collapsible.
+            (should (= 3 (length rows)))
+            (should-not (string-search "\"collapsible\"" drawer-json))
+            (should-not (string-search "FlatApp" drawer-json))
+            (should-not (string-search "\"route\":\"agenda\"" drawer-json))
+            (should-not (string-search "\"route\":\"projects\"" drawer-json))
+            (should (string-search "\"route\":\"review\"" drawer-json))
+            (should (string-search "\"route\":\"archive\"" drawer-json))
+            (should (string-search "\"route\":\"vault\"" drawer-json))
+            ;; Cross-surface handoff preserves active in-app bar selection.
+            (should (eq (jetpacs--dispatch
+                         nil '(:action "app.open" :surface "app:flatapp"
+                               :args (:app "flatapp" :route "vault"))
+                         (gethash "app.open" jetpacs-action-handlers))
+                        'accepted))
+            (should (equal jetpacs-apps--current-route "projects"))))
+      (jetpacs-undefaction "flatapp.handoff"))))
+
+(ert-deftest jetpacs-apps-drawer-sections-and-full-primary-footer ()
+  "`:section' groups consecutive drawer rows and full-primary apps place Apps in the footer."
+  (jetpacs-apps-test--env
+    (setq jetpacs-apps-core-dock-items
+          (lambda (_surface)
+            (list (list :key "eval" :label "Eval" :icon "code"
+                        :on-tap '(:action "hub.home")))))
+    (setq jetpacs-apps-core-drawer-rows
+          (lambda (_surface) (list (jetpacs-text "core-tail"))))
+    (jetpacs-defapp
+     "secapp" :label "SecApp" :icon "menu_book"
+     :surfaces '("secapp") :chrome 'primary :dock-core nil
+     :drawer-flat t :drawer-core '("eval") :home-route "agenda"
+     :destinations
+     '((:key "agenda" :label "Agenda" :verb "secapp.agenda"
+        :bar t :drawer nil)
+       (:key "inbox" :label "Inbox" :verb "secapp.inbox"
+        :bar nil :drawer t :section "Focus")
+       (:key "timers" :label "Timers" :verb "secapp.timers"
+        :bar nil :drawer t :section "Focus")
+       (:key "archive" :label "Archive" :verb "secapp.archive"
+        :bar nil :drawer t :section "Vault")))
+    (jetpacs-apps-seed-current "secapp" "agenda")
+    (let* ((rows (jetpacs-apps-destination-rows))
+           (drawer (jetpacs-apps-drawer "app:secapp"))
+           (json (jetpacs-node->canonical-json drawer))
+           (printed (format "%S" drawer)))
+      ;; 2 section headers + 3 destination rows = 5 nodes.
+      (should (= 5 (length rows)))
+      (should (= 2 (cl-count "section_header" rows
+                             :key (lambda (n) (plist-get n :t))
+                             :test #'equal)))
+      (should (string-search "\"Focus\"" json))
+      (should (string-search "\"Vault\"" json))
+      ;; App destinations lead, followed by relocated Eval, Apps, and core-tail.
+      (should (< (string-search "Inbox" printed)
+                 (string-search "Eval" printed)))
+      (should (< (string-search "Eval" printed)
+                 (string-search "drawer-apps" printed)))
+      (should (< (string-search "drawer-apps" printed)
+                 (string-search "core-tail" printed))))))
 
 (provide 'jetpacs-apps-test)
 ;;; jetpacs-apps-test.el ends here

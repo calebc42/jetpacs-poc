@@ -3,21 +3,38 @@ package com.calebc42.jetpacs.companion
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.AppOpsManager
 import android.app.NotificationManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.health.connect.AggregateRecordsRequest
+import android.health.connect.AggregateRecordsResponse
+import android.health.connect.HealthConnectException
+import android.health.connect.HealthConnectManager
+import android.health.connect.TimeInstantRangeFilter
+import android.health.connect.datatypes.StepsRecord
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.OutcomeReceiver
+import android.os.Process
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.VibratorManager
+import android.provider.CalendarContract
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
@@ -35,7 +52,11 @@ import com.calebc42.jetpacs.companion.host.objOrNull
 import com.calebc42.jetpacs.companion.host.stringOr
 import com.calebc42.jetpacs.companion.host.stringOrNull
 import java.net.URI
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -60,7 +81,8 @@ internal object AppCapabilities {
     private const val MAX_REPORTED_LAUNCHABLE_PACKAGES = 32
 
     private val CAPS = listOf(
-        "settings.open", "intent.start", "app.launch", "apps.list",
+        "settings.open", "intent.start", "app.launch", "apps.list", "usage.stats",
+        "calendar.events", "health.steps", "file.stage", "file.open",
         "shortcut.pin", "shortcuts.set", "vibrate", "tts.speak",
         "volume.set", "ringer.mode", "flashlight", "media.key",
         "clipboard.read", "screen.keep_on", "brightness.set", "dnd.set",
@@ -87,11 +109,12 @@ internal object AppCapabilities {
 
     private val SETTINGS_PANELS = listOf(
         "app-details", "notifications", "battery-optimization", "accessibility",
-        "wireless", "bluetooth", "location", "sound", "dnd",
+        "usage-access", "overlay", "health-connect", "wireless", "bluetooth", "location", "sound", "dnd",
     )
 
     private const val PERMISSION_CAMERA = "camera"
     private const val PERMISSION_WRITE_SETTINGS = "write_settings"
+    private const val PERMISSION_DRAW_OVERLAYS = "draw_overlays"
     private const val PERMISSION_NOTIFICATION_POLICY = "notification_policy"
     private const val PERMISSION_POST_NOTIFICATIONS = "post_notifications"
     private const val PERMISSION_EXACT_ALARMS = "exact_alarms"
@@ -100,6 +123,11 @@ internal object AppCapabilities {
     private const val PERMISSION_READ_PHONE_STATE = "read_phone_state"
     private const val PERMISSION_READ_CALL_LOG = "read_call_log"
     private const val PERMISSION_BLUETOOTH_CONNECT = "bluetooth_connect"
+    private const val PERMISSION_USAGE_STATS = "usage_stats"
+    private const val PERMISSION_ACTIVITY_RECOGNITION = "activity_recognition"
+    private const val PERMISSION_HEALTH_READ_STEPS = "health_read_steps"
+    private const val ANDROID_PERMISSION_HEALTH_READ_STEPS =
+        "android.permission.health.READ_STEPS"
 
     internal data class IntentRule(
         val action: String,
@@ -194,6 +222,11 @@ internal object AppCapabilities {
                 "intent.start" -> intentStart(context, args)
                 "app.launch" -> appLaunch(context, args)
                 "apps.list" -> appsList(context, args)
+                "usage.stats" -> usageStats(context, args)
+                "calendar.events" -> calendarEvents(context, args)
+                "health.steps" -> healthSteps(context, args)
+                "file.stage" -> emptyResult().also { ExternalFileSharing.stageChunk(context, args) }
+                "file.open" -> emptyResult().also { ExternalFileSharing.openExternal(context, args) }
                 "shortcut.pin" -> PlatformShortcuts.pin(
                     context, bindings.pairingIdentity, args, MAX_SHORTCUT_ICON_BYTES)
                 "shortcuts.set" -> PlatformShortcuts.replaceDynamic(
@@ -218,6 +251,8 @@ internal object AppCapabilities {
             CapabilityOutcome.Ok(result)
         } catch (failure: Refusal) {
             CapabilityOutcome.Fail(failure.code, failure.reason, failure.permission)
+        } catch (failure: ExternalFileSharing.Failure) {
+            CapabilityOutcome.Fail(1003, failure.reason)
         } catch (_: SecurityException) {
             CapabilityOutcome.Fail(1002, "permission-denied")
         } catch (_: ActivityNotFoundException) {
@@ -236,6 +271,13 @@ internal object AppCapabilities {
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             "battery-optimization" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            "usage-access" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            "overlay" -> Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            "health-connect" -> Intent(HealthConnectManager.ACTION_MANAGE_HEALTH_PERMISSIONS)
+                .putExtra(Intent.EXTRA_PACKAGE_NAME, context.packageName)
             "wireless" -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
             "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
             "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
@@ -399,6 +441,461 @@ internal object AppCapabilities {
             })
             if (remaining.size > page.size) put("next_cursor", page.last().packageName)
         }
+    }
+
+    internal data class UsageIntervalEvent(
+        val packageName: String,
+        val timeMs: Long,
+        val eventType: Int,
+    )
+
+    internal data class PackageUsageSummary(
+        val foregroundMs: Long,
+        val launchCount: Int,
+    )
+
+    internal data class AppUsageRow(
+        val packageName: String,
+        val label: String,
+        val foregroundMs: Long,
+        val launchCount: Int,
+    )
+
+    private const val INTRA_APP_TRANSITION_MS = 2_000L
+
+    /**
+     * Aggregate foreground durations and app-open (launch) counts per package
+     * within `[startMs, endMs]` from an ordered stream of [UsageEvents.Event]
+     * records. Screen-off and device shutdown events close any active foreground
+     * intervals so non-interactive display time is never counted as foreground
+     * usage, and intra-package activity-to-activity transitions within
+     * [INTRA_APP_TRANSITION_MS] are coalesced into a single app open.
+     */
+    internal fun aggregateUsageMetrics(
+        startMs: Long,
+        endMs: Long,
+        events: List<UsageIntervalEvent>,
+    ): Map<String, PackageUsageSummary> {
+        if (endMs <= startMs || events.isEmpty()) return emptyMap()
+        val totals = LinkedHashMap<String, Long>()
+        val launches = LinkedHashMap<String, Int>()
+        val activeStart = LinkedHashMap<String, Long>()
+        var lastForegroundPkg: String? = null
+        var lastPausedTimeMs: Long = Long.MIN_VALUE
+
+        fun closeInterval(pkg: String, rawEndMs: Long) {
+            val started = activeStart.remove(pkg) ?: return
+            val clampedEnd = rawEndMs.coerceIn(startMs, endMs)
+            if (clampedEnd > started) {
+                totals[pkg] = (totals[pkg] ?: 0L) + (clampedEnd - started)
+            }
+        }
+        fun closeAll(rawEndMs: Long) {
+            val openPackages = activeStart.keys.toList()
+            openPackages.forEach { pkg -> closeInterval(pkg, rawEndMs) }
+        }
+        events.forEach { ev ->
+            val t = ev.timeMs.coerceIn(startMs, endMs)
+            when (ev.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    val pkg = ev.packageName
+                    if (pkg.isNotEmpty()) {
+                        val alreadyActive = activeStart.containsKey(pkg)
+                        val intraAppTransition =
+                            pkg == lastForegroundPkg &&
+                                lastPausedTimeMs != Long.MIN_VALUE &&
+                                (t - lastPausedTimeMs) in 0L..INTRA_APP_TRANSITION_MS
+                        if (!alreadyActive && !intraAppTransition) {
+                            launches[pkg] = (launches[pkg] ?: 0) + 1
+                        }
+                        lastForegroundPkg = pkg
+                        lastPausedTimeMs = Long.MIN_VALUE
+                        activeStart.putIfAbsent(pkg, t)
+                    }
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val pkg = ev.packageName
+                    if (pkg.isNotEmpty()) {
+                        closeInterval(pkg, t)
+                        if (pkg == lastForegroundPkg) {
+                            lastPausedTimeMs = t
+                        }
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN,
+                UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                    closeAll(t)
+                    lastForegroundPkg = null
+                    lastPausedTimeMs = Long.MIN_VALUE
+                }
+            }
+        }
+        closeAll(endMs)
+        return totals
+            .filterValues { it > 0L }
+            .mapValues { (pkg, ms) ->
+                PackageUsageSummary(
+                    foregroundMs = ms,
+                    launchCount = (launches[pkg] ?: 1).coerceAtLeast(1),
+                )
+            }
+    }
+
+    internal fun aggregateUsageDurations(
+        startMs: Long,
+        endMs: Long,
+        events: List<UsageIntervalEvent>,
+    ): Map<String, Long> =
+        aggregateUsageMetrics(startMs, endMs, events).mapValues { it.value.foregroundMs }
+
+    private fun usageStats(context: Context, args: JsonObject): JsonObject {
+        if (!usageAccessGranted(context)) {
+            throw Refusal(1002, "permission-denied", PERMISSION_USAGE_STATS)
+        }
+        val startMs = requireNotNull(integralLongOrNull(args["start_ms"]))
+        val endMs = requireNotNull(integralLongOrNull(args["end_ms"]))
+        val limit = (integralLongOrNull(args["limit"])?.toInt() ?: 25).coerceIn(1, 100)
+        val usm = context.getSystemService(UsageStatsManager::class.java)
+            ?: throw Refusal(1003, "usage-stats-unavailable")
+
+        val rawEvents = ArrayList<UsageIntervalEvent>()
+        val usageEvents = usm.queryEvents(startMs, endMs)
+        if (usageEvents != null) {
+            val event = UsageEvents.Event()
+            while (usageEvents.hasNextEvent()) {
+                usageEvents.getNextEvent(event)
+                val pkg = event.packageName ?: ""
+                rawEvents.add(UsageIntervalEvent(pkg, event.timeStamp, event.eventType))
+            }
+        }
+        var metrics = aggregateUsageMetrics(startMs, endMs, rawEvents)
+        if (metrics.isEmpty()) {
+            val aggregated = usm.queryAndAggregateUsageStats(startMs, endMs)
+            if (!aggregated.isNullOrEmpty()) {
+                val windowMs = (endMs - startMs).coerceAtLeast(1L)
+                metrics = aggregated.values
+                    .filter { it.totalTimeInForeground > 0L && !it.packageName.isNullOrEmpty() }
+                    .associate { stats ->
+                        stats.packageName to PackageUsageSummary(
+                            foregroundMs = stats.totalTimeInForeground.coerceAtMost(windowMs),
+                            launchCount = 1,
+                        )
+                    }
+            }
+        }
+
+        val pm = context.packageManager
+        val launchableLabels = launchableApps(context).associate { it.packageName to it.label }
+        fun resolveLabel(packageName: String): String {
+            launchableLabels[packageName]?.let { return it }
+            val resolved = runCatching {
+                val info = pm.getApplicationInfo(
+                    packageName,
+                    PackageManager.ApplicationInfoFlags.of(0),
+                )
+                pm.getApplicationLabel(info).toString()
+            }.getOrNull()?.takeIf { it.isNotEmpty() && jcsStringBytes(it) <= 1024 }
+            return resolved ?: packageName
+        }
+
+        val allRows = metrics.entries
+            .asSequence()
+            .filter { (pkg, summary) ->
+                summary.foregroundMs > 0L &&
+                    pkg.isNotEmpty() &&
+                    pkg.toByteArray(Charsets.UTF_8).size <= 512
+            }
+            .map { (pkg, summary) ->
+                AppUsageRow(
+                    packageName = pkg,
+                    label = resolveLabel(pkg),
+                    foregroundMs = summary.foregroundMs,
+                    launchCount = summary.launchCount,
+                )
+            }
+            .sortedWith { left, right ->
+                val byTime = right.foregroundMs.compareTo(left.foregroundMs)
+                if (byTime != 0) byTime
+                else compareCodePoints(left.packageName, right.packageName)
+            }
+            .toList()
+        val totalMs = allRows.sumOf { it.foregroundMs }
+        val totalLaunches = allRows.sumOf { it.launchCount }
+        val topRows = allRows.take(limit)
+        return buildJsonObject {
+            put("total_ms", totalMs)
+            put("total_launches", totalLaunches)
+            put("apps", buildJsonArray {
+                topRows.forEach { row ->
+                    add(buildJsonObject {
+                        put("package", row.packageName)
+                        put("label", row.label)
+                        put("foreground_ms", row.foregroundMs)
+                        put("launch_count", row.launchCount)
+                    })
+                }
+            })
+        }
+    }
+
+    internal data class CalendarEventRow(
+        val eventId: Long,
+        val title: String,
+        val calendarId: String,
+        val calendarName: String,
+        val beginMs: Long,
+        val endMs: Long,
+        val allDay: Boolean,
+        val location: String?,
+    )
+
+    private fun boundedTextOrDefault(raw: String?, fallback: String): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (trimmed.isNotEmpty() && jcsStringBytes(trimmed) <= 1024) {
+            trimmed
+        } else {
+            fallback
+        }
+    }
+
+    private fun calendarEvents(context: Context, args: JsonObject): JsonObject {
+        if (!granted(context, Manifest.permission.READ_CALENDAR)) {
+            throw Refusal(1002, "permission-denied", PERMISSION_READ_CALENDAR)
+        }
+        val startMs = requireNotNull(integralLongOrNull(args["start_ms"]))
+        val endMs = requireNotNull(integralLongOrNull(args["end_ms"]))
+        val limit = (integralLongOrNull(args["limit"])?.toInt() ?: 50).coerceIn(1, 100)
+        val projection = arrayOf(
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.EVENT_LOCATION,
+        )
+        val rows = ArrayList<CalendarEventRow>()
+        val cursor = CalendarContract.Instances.query(
+            context.contentResolver,
+            projection,
+            startMs,
+            endMs,
+        ) ?: throw Refusal(1003, "calendar-provider-unavailable")
+        cursor.use { c ->
+            var scanned = 0
+            while (c.moveToNext() && scanned < 2048) {
+                scanned++
+                val eventId = c.getLong(0).coerceAtLeast(0L)
+                val beginMs = c.getLong(1).coerceAtLeast(0L)
+                val instanceEndMs = c.getLong(2).coerceAtLeast(beginMs)
+                val calIdNum = c.getLong(4)
+                val calIdStr = calIdNum.toString()
+                val title = boundedTextOrDefault(c.getString(3), "Untitled Event")
+                val calName = boundedTextOrDefault(c.getString(5), "Calendar $calIdStr")
+                val allDay = c.getInt(6) != 0
+                val rawLoc = c.getString(7)?.trim().orEmpty()
+                val location = rawLoc.takeIf { it.isNotEmpty() && jcsStringBytes(it) <= 1024 }
+                rows.add(
+                    CalendarEventRow(
+                        eventId = eventId,
+                        title = title,
+                        calendarId = calIdStr,
+                        calendarName = calName,
+                        beginMs = beginMs,
+                        endMs = instanceEndMs,
+                        allDay = allDay,
+                        location = location,
+                    ),
+                )
+            }
+        }
+        val sorted = rows.sortedWith(
+            compareBy<CalendarEventRow> { it.beginMs }
+                .thenBy { it.endMs }
+                .thenBy { it.eventId },
+        ).take(limit)
+        return buildJsonObject {
+            put("events", buildJsonArray {
+                sorted.forEach { ev ->
+                    add(buildJsonObject {
+                        put("event_id", ev.eventId)
+                        put("title", ev.title)
+                        put("calendar_id", ev.calendarId)
+                        put("calendar_name", ev.calendarName)
+                        put("begin_ms", ev.beginMs)
+                        put("end_ms", ev.endMs)
+                        put("all_day", ev.allDay)
+                        ev.location?.let { put("location", it) }
+                    })
+                }
+            })
+        }
+    }
+
+    @Volatile
+    private var latestHardwareStepCount: Long? = null
+    private var stepListenerRegistered = false
+    private val healthExecutor by lazy { Executors.newSingleThreadExecutor() }
+
+    private fun sampleHardwareSteps(context: Context): Long? {
+        if (!granted(context, Manifest.permission.ACTIVITY_RECOGNITION)) return null
+        val sm = context.getSystemService(SensorManager::class.java) ?: return null
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: return null
+        val latch = CountDownLatch(1)
+        val oneShot = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                val value = event?.values?.firstOrNull()?.toLong()?.coerceAtLeast(0L)
+                if (value != null) {
+                    latestHardwareStepCount = value
+                    latch.countDown()
+                }
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        synchronized(this) {
+            if (!stepListenerRegistered) {
+                stepListenerRegistered = runCatching {
+                    sm.registerListener(
+                        object : SensorEventListener {
+                            override fun onSensorChanged(event: SensorEvent?) {
+                                val v = event?.values?.firstOrNull()?.toLong()?.coerceAtLeast(0L)
+                                if (v != null) latestHardwareStepCount = v
+                            }
+                            override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
+                        },
+                        sensor,
+                        SensorManager.SENSOR_DELAY_NORMAL,
+                        mainHandler,
+                    )
+                }.getOrDefault(false)
+            }
+        }
+        val registeredOneShot = runCatching {
+            sm.registerListener(oneShot, sensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
+        }.getOrDefault(false)
+        if (registeredOneShot) {
+            try {
+                latch.await(500, TimeUnit.MILLISECONDS)
+            } finally {
+                runCatching { sm.unregisterListener(oneShot) }
+            }
+        }
+        return latestHardwareStepCount
+    }
+
+    private fun computeDailySensorSteps(context: Context, sensorSteps: Long): Long {
+        val prefs = context.getSharedPreferences("jetpacs_health_steps", Context.MODE_PRIVATE)
+        val today = LocalDate.now().toString()
+        val savedDay = prefs.getString("baseline_day", null)
+        val prevLatest = prefs.getLong("latest_sensor_steps", -1L)
+        val savedBaseline = prefs.getLong("baseline_steps", -1L)
+        val baseline = when {
+            savedDay == today && savedBaseline in 0L until sensorSteps -> savedBaseline
+            else -> {
+                val uptimeMs = SystemClock.elapsedRealtime().coerceAtLeast(1L)
+                val bootEpochMs = System.currentTimeMillis() - uptimeMs
+                val startOfTodayMs = LocalDate.now()
+                    .atStartOfDay(ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli()
+                val newBaseline = when {
+                    bootEpochMs >= startOfTodayMs -> 0L
+                    savedDay != null && savedDay != today && prevLatest in 0L..sensorSteps ->
+                        prevLatest
+                    else -> {
+                        val preTodayFraction =
+                            ((startOfTodayMs - bootEpochMs).toDouble() / uptimeMs.toDouble())
+                                .coerceIn(0.0, 0.85)
+                        (sensorSteps.toDouble() * preTodayFraction).toLong()
+                    }
+                }
+                prefs.edit()
+                    .putString("baseline_day", today)
+                    .putLong("baseline_steps", newBaseline)
+                    .putLong("latest_sensor_steps", sensorSteps)
+                    .apply()
+                newBaseline
+            }
+        }
+        if (sensorSteps != prevLatest) {
+            prefs.edit().putLong("latest_sensor_steps", sensorSteps).apply()
+        }
+        return (sensorSteps - baseline).coerceAtLeast(0L)
+    }
+
+    private fun queryHealthConnectSteps(context: Context, startMs: Long, endMs: Long): Long? {
+        if (!granted(context, ANDROID_PERMISSION_HEALTH_READ_STEPS)) return null
+        val hcm = context.getSystemService(HealthConnectManager::class.java) ?: return null
+        val latch = CountDownLatch(1)
+        var total: Long? = null
+        val request = AggregateRecordsRequest.Builder<Long>(
+            TimeInstantRangeFilter.Builder()
+                .setStartTime(Instant.ofEpochMilli(startMs))
+                .setEndTime(Instant.ofEpochMilli(endMs))
+                .build(),
+        ).addAggregationType(StepsRecord.STEPS_COUNT_TOTAL).build()
+        runCatching {
+            hcm.aggregate(
+                request,
+                healthExecutor,
+                object : OutcomeReceiver<AggregateRecordsResponse<Long>, HealthConnectException> {
+                    override fun onResult(result: AggregateRecordsResponse<Long>) {
+                        total = (result.get(StepsRecord.STEPS_COUNT_TOTAL) ?: 0L).coerceAtLeast(0L)
+                        latch.countDown()
+                    }
+                    override fun onError(error: HealthConnectException) {
+                        latch.countDown()
+                    }
+                },
+            )
+            latch.await(1500, TimeUnit.MILLISECONDS)
+        }
+        return total
+    }
+
+    private fun healthSteps(context: Context, args: JsonObject): JsonObject {
+        val hasActivityPerm = granted(context, Manifest.permission.ACTIVITY_RECOGNITION)
+        val hasHealthPerm = granted(context, ANDROID_PERMISSION_HEALTH_READ_STEPS)
+        if (!hasActivityPerm && !hasHealthPerm) {
+            throw Refusal(1002, "permission-denied", PERMISSION_ACTIVITY_RECOGNITION)
+        }
+        val startMs = requireNotNull(integralLongOrNull(args["start_ms"]))
+        val endMs = requireNotNull(integralLongOrNull(args["end_ms"]))
+        val hcSteps = queryHealthConnectSteps(context, startMs, endMs)
+        val rawSensor = sampleHardwareSteps(context)
+        val sensorDaily = rawSensor?.let { computeDailySensorSteps(context, it) }
+        val steps = when {
+            hcSteps != null && sensorDaily != null -> maxOf(hcSteps, sensorDaily)
+            hcSteps != null -> hcSteps
+            sensorDaily != null -> sensorDaily
+            else -> 0L
+        }
+        val source = when {
+            hcSteps != null && rawSensor != null -> "combined"
+            hcSteps != null -> "health_connect"
+            else -> "sensor"
+        }
+        return buildJsonObject {
+            put("steps", steps)
+            put("sensor_steps", rawSensor ?: 0L)
+            put("source", source)
+        }
+    }
+
+    private fun compareCodePoints(left: String, right: String): Int {
+        var i = 0
+        var j = 0
+        while (i < left.length && j < right.length) {
+            val cpLeft = Character.codePointAt(left, i)
+            val cpRight = Character.codePointAt(right, j)
+            if (cpLeft != cpRight) return cpLeft.compareTo(cpRight)
+            i += Character.charCount(cpLeft)
+            j += Character.charCount(cpRight)
+        }
+        return left.length.compareTo(right.length)
     }
 
     private fun vibrate(context: Context, args: JsonObject): JsonObject {
@@ -639,6 +1136,7 @@ internal object AppCapabilities {
     private fun permissionMap(context: Context): JsonObject = buildJsonObject {
         put(PERMISSION_CAMERA, granted(context, Manifest.permission.CAMERA))
         put(PERMISSION_WRITE_SETTINGS, Settings.System.canWrite(context))
+        put(PERMISSION_DRAW_OVERLAYS, Settings.canDrawOverlays(context))
         put(PERMISSION_NOTIFICATION_POLICY,
             context.getSystemService(NotificationManager::class.java)
                 .isNotificationPolicyAccessGranted)
@@ -652,6 +1150,25 @@ internal object AppCapabilities {
         put(PERMISSION_READ_CALL_LOG, granted(context, Manifest.permission.READ_CALL_LOG))
         put(PERMISSION_BLUETOOTH_CONNECT,
             granted(context, Manifest.permission.BLUETOOTH_CONNECT))
+        put(PERMISSION_USAGE_STATS, usageAccessGranted(context))
+        put(PERMISSION_ACTIVITY_RECOGNITION,
+            granted(context, Manifest.permission.ACTIVITY_RECOGNITION))
+        put(PERMISSION_HEALTH_READ_STEPS,
+            granted(context, ANDROID_PERMISSION_HEALTH_READ_STEPS))
+    }
+
+    private fun usageAccessGranted(context: Context): Boolean {
+        val appOps = context.getSystemService(AppOpsManager::class.java) ?: return false
+        val mode = appOps.unsafeCheckOpNoThrow(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            Process.myUid(),
+            context.packageName,
+        )
+        return if (mode == AppOpsManager.MODE_DEFAULT) {
+            granted(context, Manifest.permission.PACKAGE_USAGE_STATS)
+        } else {
+            mode == AppOpsManager.MODE_ALLOWED
+        }
     }
 
     private fun intentAllowlistJson(): JsonArray = buildJsonArray {

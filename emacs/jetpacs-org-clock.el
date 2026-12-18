@@ -23,6 +23,7 @@
 (require 'jetpacs-surfaces)
 (require 'jetpacs-widgets)
 (require 'jetpacs-shell)
+(require 'jetpacs-notifications)
 (require 'jetpacs-org-save)
 
 (defconst jetpacs-org-clock-owner "org-mode"
@@ -51,43 +52,44 @@ that this session never asserted.")
   '("org.clock.out" "org.clock.switch" "org.clock.in-last")
   "Durable clock verbs retained across the owner cutover.")
 
-;;;; The SurfaceSpec
+(defconst jetpacs-org-clock--notification-preset
+  '(:schema-version 1
+    :id "jetpacs:org.clock"
+    :owner "org-mode"
+    :kind "surface"
+    :label "Active Org Clock Chronometer"
+    :surface-name "org-clock"
+    :channel "clocking"
+    :category "stopwatch"
+    :ongoing t
+    :chronometer "count_up"
+    :title "Clocked in: {{task}}"
+    :body ""
+    :ttl-s 3600
+    :sample-vars (("task" . "Write quarterly roadmap"))
+    :actions
+    ((:id "clock_out" :label "Clock out" :action "org.clock.out")
+     (:id "switch_task" :label "Switch task" :action "org.clock.switch")))
+  "Canonical `jetpacs-notifications' preset for the running Org clock.")
 
-(defun jetpacs-org-clock--remote (name)
-  "Return the chronometer ActionDescriptor for verb NAME.
-Use `wake' only when the session holds `offline.wake'.  An ungranted wake
-descriptor voids the whole surface at the push gate, so other sessions
-degrade to `queue' instead of losing the chronometer."
-  (jetpacs-action name
-                  :when-offline (jetpacs-durable-offline-policy)
-                  :ttl-s jetpacs-org-clock--ttl-s))
+(jetpacs-notifications-register-preset jetpacs-org-clock--notification-preset)
+
+;;;; The SurfaceSpec
 
 (defun jetpacs-org-clock-notification-spec ()
   "Return the ongoing chronometer SurfaceSpec for the running clock."
-  (if (not (and (org-clock-is-active) org-clock-current-task))
+  (if (not (and (org-clock-is-active)
+                org-clock-current-task
+                (jetpacs-notifications-enabled-p "jetpacs:org.clock")))
       ;; A debounced repush may build once after retire.  A quiet zero state
       ;; is preferable to degrading the notification to an error view.
       (jetpacs-notification-surface
        (jetpacs-text "No running clock" :style "body")
        :meta (list :channel "clocking"))
-    (jetpacs-notification-surface
-     (jetpacs-text (format "Clocked in: %s" org-clock-current-task)
-                   :style "title")
-     :meta (list :channel "clocking"
-                 :ongoing t
-                 :category "stopwatch"
-                 :chronometer
-                 (list :base_ms (truncate
-                                 (* 1000 (float-time org-clock-start-time))))
-                 ;; Most important first: the platform may show fewer.
-                 :actions
-                 (vector
-                  (list :label "Clock out"
-                        :on_tap
-                        (jetpacs-org-clock--remote "org.clock.out"))
-                  (list :label "Switch task"
-                        :on_tap
-                        (jetpacs-org-clock--remote "org.clock.switch")))))))
+    (jetpacs-notifications-compile-surface
+     "jetpacs:org.clock"
+     :vars (list :task org-clock-current-task)
+     :base-ms (truncate (* 1000 (float-time org-clock-start-time))))))
 
 ;;;; Assert / retire
 
@@ -113,6 +115,7 @@ hooks fired by an interactive native Org command need no deferral."
 An ungranted notification surface degrades silently; READY re-asserts it
 after disconnected or restarting sessions acquire their grants."
   (when (and jetpacs-org-clock-enabled
+             (jetpacs-notifications-enabled-p "jetpacs:org.clock")
              (org-clock-is-active)
              (jetpacs-granted-p "surfaces.notification"))
     (unless jetpacs-org-clock--live

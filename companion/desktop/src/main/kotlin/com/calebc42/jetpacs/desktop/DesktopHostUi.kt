@@ -6,6 +6,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import com.calebc42.jetpacs.companion.host.fonts.PickedFontFile
 import com.calebc42.jetpacs.companion.host.fonts.UserFontStore
 import com.calebc42.jetpacs.companion.host.fonts.UserFonts
+import com.calebc42.jetpacs.companion.host.icons.PickedIconFile
+import com.calebc42.jetpacs.companion.host.icons.UserIconStore
+import com.calebc42.jetpacs.companion.host.icons.UserIcons
 import java.awt.FileDialog
 import java.awt.Frame
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +33,7 @@ class DesktopHostUi(
     override val listeningEndpoint: String,
     override val listeningDescription: String,
     override val userFonts: UserFonts? = null,
+    override val userIcons: UserIcons? = null,
 ) : HostUiPlatform {
     @Composable
     override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = Unit
@@ -62,6 +66,33 @@ class DesktopHostUi(
                             .getOrNull()
                     }
                     current.value(bytes?.let { PickedFontFile(file.name, it) })
+                }
+            }
+        }
+    }
+
+    @Composable
+    override fun rememberIconFilePicker(onPicked: (List<PickedIconFile>) -> Unit): (() -> Unit)? {
+        val current = rememberUpdatedState(onPicked)
+        val scope = rememberCoroutineScope()
+        return {
+            val dialog = FileDialog(null as Frame?, "Add SVG icons", FileDialog.LOAD)
+            dialog.isMultipleMode = true
+            dialog.setFilenameFilter { _, name -> name.endsWith(".svg", true) }
+            dialog.isVisible = true
+            val files = dialog.files.toList()
+            if (files.isEmpty()) {
+                current.value(emptyList())
+            } else {
+                scope.launch {
+                    val picked = withContext(Dispatchers.IO) {
+                        files.mapNotNull { file ->
+                            runCatching {
+                                file.inputStream().use { it.readNBytes(UserIconStore.MAX_FILE_BYTES + 1) }
+                            }.getOrNull()?.let { PickedIconFile(file.name, it) }
+                        }
+                    }
+                    current.value(picked)
                 }
             }
         }

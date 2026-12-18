@@ -139,6 +139,9 @@ abstract class StageOnboardingAssets : DefaultTask() {
     abstract val glasspaneDir: org.gradle.api.file.DirectoryProperty
 
     @get:org.gradle.api.tasks.InputDirectory
+    abstract val vulpeaParaDir: org.gradle.api.file.DirectoryProperty
+
+    @get:org.gradle.api.tasks.InputDirectory
     abstract val bloomDir: org.gradle.api.file.DirectoryProperty
 
     @get:org.gradle.api.tasks.InputDirectory
@@ -236,6 +239,7 @@ abstract class StageOnboardingAssets : DefaultTask() {
             File(apps, "jetpacs-component-catalog"),
         )
         copyElispSources(glasspaneDir.get().asFile, File(apps, "glasspane"))
+        copyElispSources(vulpeaParaDir.get().asFile, File(apps, "vulpea-para"))
         copyElispSources(bloomDir.get().asFile, File(apps, "bloom"))
         copyElispSources(orgzlyDir.get().asFile, File(apps, "orgzly"))
         copyElispSources(harpDir.get().asFile, File(apps, "harp"))
@@ -328,6 +332,7 @@ androidComponents {
             jetpacsAutomationsDir.set(rootProject.file("../jetpacs-automations/lisp"))
             jetpacsComponentCatalogDir.set(rootProject.file("../jetpacs-component-catalog/lisp"))
             glasspaneDir.set(repositoriesRoot.resolve("glasspane"))
+            vulpeaParaDir.set(repositoriesRoot.resolve("vulpea-para"))
             bloomDir.set(repositoriesRoot.resolve("bloom-native/elisp"))
             orgzlyDir.set(repositoriesRoot.resolve("orgzly-native/emacs/apps/orgzly"))
             harpDir.set(repositoriesRoot.resolve("harp-native/emacs/apps/harp"))
@@ -394,6 +399,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.core)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.compose.material3)

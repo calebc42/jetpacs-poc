@@ -257,6 +257,9 @@ emacs -Q --batch -L emacs -l test/jetpacs-data-test.el \
   -f ert-run-tests-batch-and-exit
 
 # JC-0 floor exit gate (docs/SPEC-JC-0-floor.md section 7).
+emacs -Q --batch -L emacs -l test/jetpacs-section-patch-test.el \
+  -f ert-run-tests-batch-and-exit
+
 emacs -Q --batch -L emacs -l test/jetpacs-floor-test.el \
   -f ert-run-tests-batch-and-exit
 
@@ -497,6 +500,12 @@ emacs -Q --batch -L emacs -l test/jetpacs-org-outline-test.el \
 emacs -Q --batch -L emacs -l test/jetpacs-keymap-test.el \
   -f ert-run-tests-batch-and-exit
 
+emacs -Q --batch -L emacs -l test/jetpacs-forms-test.el \
+  -f ert-run-tests-batch-and-exit
+
+emacs -Q --batch -L emacs -l test/jetpacs-notifications-test.el \
+  -f ert-run-tests-batch-and-exit
+
 # JA-3c/3d exit gate: imenu flatten (both index shapes), the 23.1
 # exposure gates on the buffer-addressed actions, the static-candidates
 # obarray guard, and the message->toast bridge's gates.
@@ -508,7 +517,7 @@ emacs -Q --batch -L emacs -l test/jetpacs-emacs-ui-test.el \
 # absent-target containment), the /sdcard probe, the dired card skin's
 # ordering and both caps, and the browse verbs' D1/D2 shape through the
 # real dispatch.
-emacs -Q --batch -L emacs -l test/jetpacs-files-test.el \
+emacs -Q --batch -L emacs -L test -l test/jetpacs-document-test.el \
   -f ert-run-tests-batch-and-exit
 
 # JA-6 F5 launcher exit gate: the registry read, the open verb's

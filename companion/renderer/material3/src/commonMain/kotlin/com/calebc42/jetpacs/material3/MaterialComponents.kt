@@ -289,6 +289,26 @@ internal object MaterialChronometerComponent : MaterialComponent("material3.chro
         RenderChronometer(node, modifier)
 }
 
+internal object MaterialStepperComponent : MaterialComponent("material3.stepper", Material3StepperMembers) {
+    @Composable override fun render(node: JsonObject, context: MaterialNodeRenderContext, modifier: Modifier) =
+        RenderMaterialStepper(node, context.ctx, modifier)
+}
+
+internal object MaterialRatingBarComponent : MaterialComponent("material3.rating_bar", Material3RatingBarMembers) {
+    @Composable override fun render(node: JsonObject, context: MaterialNodeRenderContext, modifier: Modifier) =
+        RenderMaterialRatingBar(node, context.ctx, modifier)
+}
+
+internal object MaterialChipInputComponent : MaterialComponent("material3.chip_input", Material3ChipInputMembers) {
+    @Composable override fun render(node: JsonObject, context: MaterialNodeRenderContext, modifier: Modifier) =
+        RenderMaterialChipInput(node, context.ctx, modifier)
+}
+
+internal object MaterialColorSwatchesComponent : MaterialComponent("material3.color_swatches", Material3ColorSwatchesMembers) {
+    @Composable override fun render(node: JsonObject, context: MaterialNodeRenderContext, modifier: Modifier) =
+        RenderMaterialColorSwatches(node, context.ctx, modifier)
+}
+
 internal object MaterialButtonGroupComponent : MaterialComponent("button_group", ButtonGroupMembers) {
     @Composable override fun render(node: JsonObject, context: MaterialNodeRenderContext, modifier: Modifier) =
         RenderButtonGroup(node, context.ctx, modifier)
@@ -400,6 +420,10 @@ object MaterialComponents {
             MaterialFabMenuComponent,
             MaterialFabComponent,
             MaterialChronometerComponent,
+            MaterialStepperComponent,
+            MaterialRatingBarComponent,
+            MaterialChipInputComponent,
+            MaterialColorSwatchesComponent,
             MaterialButtonGroupComponent,
             MaterialLazyGridComponent,
             MaterialChipComponent,

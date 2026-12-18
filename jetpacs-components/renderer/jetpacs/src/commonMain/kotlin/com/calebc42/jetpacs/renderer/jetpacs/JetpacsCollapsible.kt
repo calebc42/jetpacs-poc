@@ -61,6 +61,8 @@ fun JetpacsCollapsibleHeader(
     header: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    foldable: Boolean = true,
+    clickable: Boolean = foldable || onLongClick != null,
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null,
     style: Style = Style,
@@ -71,7 +73,7 @@ fun JetpacsCollapsibleHeader(
         it.isEnabled = enabled
         // Toggled is the design state that means "open" here, so a profile
         // can give an expanded header its own face.
-        it.isChecked = expanded
+        it.isChecked = foldable && expanded
     }
     val chevronColor = resolvedDesignTextStyle(
         DesignComponentStyleSlot.CollapsibleChevron,
@@ -81,15 +83,22 @@ fun JetpacsCollapsibleHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .hoverable(source, enabled)
-            .jetpacsFocusable(enabled, source)
-            .combinedClickable(
-                interactionSource = source,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onLongClick = onLongClick,
-                onClick = onToggle,
+            .then(
+                if (clickable) {
+                    Modifier
+                        .hoverable(source, enabled)
+                        .jetpacsFocusable(enabled, source)
+                        .combinedClickable(
+                            interactionSource = source,
+                            indication = null,
+                            enabled = enabled,
+                            role = if (foldable) Role.Button else null,
+                            onLongClick = onLongClick,
+                            onClick = onToggle,
+                        )
+                } else {
+                    Modifier
+                },
             )
             .styleable(
                 styleState,
@@ -99,16 +108,21 @@ fun JetpacsCollapsibleHeader(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        JetpacsDisclosureChevron(
-            expanded = expanded,
-            color = chevronColor,
-            modifier = Modifier.styleable(
-                styleState,
-                JetpacsTheme.styles.collapsibleChevron,
-                designComponentNonTextStyle(DesignComponentStyleSlot.CollapsibleChevron),
-                chevronStyle,
-            ),
+        val cellModifier = Modifier.styleable(
+            styleState,
+            JetpacsTheme.styles.collapsibleChevron,
+            designComponentNonTextStyle(DesignComponentStyleSlot.CollapsibleChevron),
+            chevronStyle,
         )
+        if (foldable) {
+            JetpacsDisclosureChevron(
+                expanded = expanded,
+                color = chevronColor,
+                modifier = cellModifier,
+            )
+        } else {
+            Box(cellModifier)
+        }
         header()
     }
 }
@@ -223,6 +237,7 @@ object JetpacsDesignCollapsibleRenderer : ComposeCanonicalNodeOverride {
         var expanded by rememberSaveable(context.path) { mutableStateOf(!collapsed) }
         val header = node["header"] as? JsonObject
         val children = (node["children"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val foldable = children.isNotEmpty()
         val onLongTap = node["on_long_tap"] as? JsonObject
 
         Column(modifier.fillMaxWidth()) {
@@ -234,19 +249,26 @@ object JetpacsDesignCollapsibleRenderer : ComposeCanonicalNodeOverride {
             ) { isOpen, close ->
                 JetpacsCollapsibleHeader(
                     expanded = expanded,
-                    // An open swipe strip closes on tap; the row's own toggle
-                    // waits until the strip is away, as every swipe row does.
-                    onToggle = if (isOpen) close else ({ expanded = !expanded }),
+                    // An open swipe strip closes on tap; a childless header has
+                    // nothing to fold, so its cell stays for alignment only.
+                    onToggle = when {
+                        isOpen -> close
+                        foldable -> ({ expanded = !expanded })
+                        else -> ({})
+                    },
                     header = { header?.let { context.renderChild(it, 0) } },
                     modifier = Modifier.ebpSemantics(
                         node = node,
-                        stateOverride = SemanticStateOverride(expanded = expanded),
+                        stateOverride = if (foldable) SemanticStateOverride(expanded = expanded)
+                            else SemanticStateOverride(),
                         onAction = { context.action(it) },
                     ),
+                    foldable = foldable,
+                    clickable = isOpen || foldable || onLongTap != null,
                     onLongClick = if (isOpen) null else onLongTap?.let { { context.action(it) } },
                 )
             }
-            if (expanded) {
+            if (foldable && expanded) {
                 JetpacsCollapsibleBody {
                     children.forEachIndexed { index, child -> context.renderChild(child, index) }
                 }

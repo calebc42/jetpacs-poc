@@ -24,6 +24,7 @@
 (require 'ebp-org)
 (require 'jetpacs-widgets)               ; jetpacs-opaque-id
 (require 'jetpacs-reminders)
+(require 'jetpacs-notifications)
 
 (defconst jetpacs-org-reminders-owner "org-mode"
   "Owner of the canonical Org agenda reminder set.")
@@ -91,7 +92,9 @@ current buffer."
   "Return rich agenda items for SPAN beginning at START-DAY.
 SPAN accepts Org Agenda's day/week/month names or an integer day
 count.  Results are memoised in the Org Mode namespace."
-  (ebp-org-with-cache 'org-mode (list 'agenda (or span 'day) start-day)
+  (ebp-org-with-cache 'org-mode
+      (list 'agenda (or span 'day) start-day
+            org-agenda-start-on-weekday calendar-week-start-day)
     (jetpacs-org-mode--agenda-items-1 span start-day)))
 
 (defalias 'jetpacs-org-mode-agenda-items
@@ -660,11 +663,16 @@ replace sweep on SET is what retires the previous render's tokens,
 which is also why one screen at a time may use a given SET."
   (unless (and (stringp owner) (not (string-empty-p owner)))
     (error "jetpacs-org-tokenize: an :owner is required"))
-  (let* ((mintable (cl-remove-if-not
+  (let* ((allowed-cache (make-hash-table :test #'equal))
+         (mintable (cl-remove-if-not
                     (lambda (it)
                       (let ((f (plist-get (alist-get 'ref it) :file)))
                         (and (stringp f) (not (string-empty-p f))
-                             (ebp-org-file-allowed-p f))))
+                             (let ((cached (gethash f allowed-cache 'miss)))
+                               (if (eq cached 'miss)
+                                   (puthash f (and (ebp-org-file-allowed-p f) t)
+                                            allowed-cache)
+                                 cached)))))
                     items))
          (mintable (seq-take mintable ebp-org-token-set-max))
          (refs (mapcar (lambda (it) (alist-get 'ref it)) mintable))
@@ -752,20 +760,48 @@ add their own opaque routing without duplicating Org extraction."
                         candidates))))))))
     (nreverse candidates)))
 
+(defconst jetpacs-org-reminders--preset
+  '(:schema-version 1
+    :id "jetpacs:org.agenda-reminder"
+    :owner "org-mode"
+    :kind "reminder"
+    :label "Timed Org Agenda Reminder"
+    :channel "reminders"
+    :category "reminder"
+    :title "{{headline}}"
+    :body "{{time_and_type}}"
+    :sample-vars (("headline" . "Team architecture sync")
+                  ("time" . "14:00")
+                  ("type" . "scheduled")
+                  ("time_and_type" . "14:00 · scheduled")))
+  "Canonical `jetpacs-notifications' preset for timed Org Agenda reminders.")
+
+(jetpacs-notifications-register-preset jetpacs-org-reminders--preset)
+
 (defun jetpacs-org-reminders--upcoming-reminders
     (&optional horizon-hours now)
   "Return basic EBP reminders projected from neutral Org candidates."
-  (mapcar
-   (lambda (candidate)
-     (list :id (jetpacs-org-reminders--reminder-id
-                (plist-get candidate :identity))
-           :at_ms (plist-get candidate :at_ms)
-           :title (plist-get candidate :headline)
-           :body (concat (plist-get candidate :time)
-                         (when-let* ((type (plist-get candidate :type))
-                                     ((stringp type)))
-                           (concat " · " type)))))
-   (jetpacs-org-mode-reminder-candidates horizon-hours now 0)))
+  (delq
+   nil
+   (mapcar
+    (lambda (candidate)
+      (let* ((tm (plist-get candidate :time))
+             (tp (plist-get candidate :type))
+             (detail (concat tm
+                             (when-let* ((tstr (and (stringp tp)
+                                                    (not (string-empty-p tp))
+                                                    tp)))
+                               (concat " · " tstr)))))
+        (jetpacs-notifications-compile-reminder
+         "jetpacs:org.agenda-reminder"
+         :reminder-id (jetpacs-org-reminders--reminder-id
+                       (plist-get candidate :identity))
+         :at-ms (plist-get candidate :at_ms)
+         :vars (list :headline (plist-get candidate :headline)
+                     :time tm
+                     :type (or tp "")
+                     :time_and_type detail))))
+    (jetpacs-org-mode-reminder-candidates horizon-hours now 0))))
 
 (defun jetpacs-org-reminders-register ()
   "Project the canonical Org reminder set when its rollout flag is enabled."

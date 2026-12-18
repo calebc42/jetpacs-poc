@@ -101,5 +101,50 @@ an id link asks the title hook first; the tally and budget are charged."
                  (jetpacs-org-inline-spans text nil nil nil start)
                  "Heading abc-123"))))))
 
+(ert-deftest jetpacs-org-inline-citations-render-and-expose-positions ()
+  "Org `[cite:...]' objects strip syntax, preserve locators, and expose taps."
+  (with-temp-buffer
+    (rename-buffer "inline-cite-test.org" t)
+    (insert "* Reading\nCompare [cite/t:see @knuth1984, p. 42; @dijkstra1968] today.\n")
+    (org-mode)
+    (let* ((start (save-excursion (goto-char (point-min)) (forward-line) (point)))
+           (text (buffer-substring-no-properties start (point-max)))
+           ;; 1. Default foundation behavior: `@key' labels + `jetpacs.org.cite.open'
+           (jetpacs-org-inline-cite-label-functions nil)
+           (jetpacs-org-inline-cite-action-functions nil)
+           (jetpacs-org-inline-link-tally 0)
+           (jetpacs-buffer-budget (cons 100 100000))
+           (spans (jetpacs-org-inline-spans text nil nil nil start))
+           (plain (mapconcat (lambda (s) (plist-get s :text)) spans ""))
+           (knuth (jetpacs-org-inline-test--span spans "@knuth1984"))
+           (dijkstra (jetpacs-org-inline-test--span spans "@dijkstra1968")))
+      (should (equal plain
+                     "Compare [see @knuth1984, p. 42; @dijkstra1968] today.\n"))
+      (should knuth)
+      (should dijkstra)
+      (should (= jetpacs-org-inline-link-tally 2))
+      (dolist (sp (list knuth dijkstra))
+        (let* ((tap (plist-get sp :on_tap))
+               (args (plist-get tap :args))
+               (pos (plist-get args :pos)))
+          (should (equal (plist-get sp :color) "primary"))
+          (should (eq (plist-get sp :underline) t))
+          (should (equal (plist-get tap :action) "jetpacs.org.cite.open"))
+          (should (jetpacs-buffer-exposed-p
+                   (buffer-name) pos "jetpacs.org.cite.open"))))
+      ;; 2. Downstream hooks customize label + action cleanly.
+      (let* ((jetpacs-org-inline-cite-label-functions
+              (list (lambda (key _buf)
+                      (and (equal key "knuth1984") "Knuth 1984"))))
+             (jetpacs-org-inline-cite-action-functions
+              (list (lambda (key _buf _pos)
+                      (jetpacs-action "custom.cite" :args (list :key key)))))
+             (custom-spans (jetpacs-org-inline-spans text nil nil nil start))
+             (custom-knuth (jetpacs-org-inline-test--span
+                            custom-spans "Knuth 1984")))
+        (should custom-knuth)
+        (should (equal (plist-get custom-knuth :on_tap)
+                       '(:action "custom.cite" :args (:key "knuth1984"))))))))
+
 (provide 'jetpacs-org-inline-test)
 ;;; jetpacs-org-inline-test.el ends here

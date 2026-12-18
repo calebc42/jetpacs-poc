@@ -312,6 +312,8 @@ present against `max_surfaces' until revocation.  Any error (refusal,
 timeout, transport loss) now requeues the removal for the next SPEC
 10.3 barrier; `cl-pushnew' makes the synchronous-refusal push during
 this very call harmless."
+  (when (boundp 'jetpacs-shell--section-bases)
+    (remhash surface jetpacs-shell--section-bases))
   (ebp-client-surface-remove
    (jetpacs-client) surface
    :callback
@@ -641,11 +643,24 @@ feature %S for %s (SPEC 17.7)" toolbar need what))))))))))
       (error "jetpacs: node type %S requires unadvertised renderer extension %S for %s (SPEC 16.2.1)"
              type extension what))))
 
+(defun jetpacs-shell--check-list-edges (node members what)
+  "Check NODE's list-edge hooks against explicit MEMBERS for target WHAT."
+  (when (equal (plist-get node :t) "lazy_column")
+    (let ((supported (jetpacs--profile-object-get
+                      (jetpacs--profile-object-get members "nodes") "lazy_column")))
+      (dolist (hook '(:on_start_reached :on_end_reached))
+        (when (and (plist-member node hook)
+                   (not (member (substring (symbol-name hook) 1)
+                                (append supported nil))))
+          (error "jetpacs: %s requires explicit list-edge advertisement for %s (SPEC 17.3)"
+                 hook what))))))
+
 (defun jetpacs-shell--check-profile-uses
-    (spec types builtins features extensions what)
+    (spec types builtins features extensions what &optional members)
   "Run GATE 1's type, builtin, feature, and extension checks in one SPEC walk.
 Validation remains ordered by category—types, then builtins, then features—so
-combining discovery does not change which sender MUST has precedence."
+combining discovery does not change which sender MUST has precedence.
+MEMBERS supplies the target's explicit optional-member advertisement."
   (let (used-types used-builtins constrained)
     (jetpacs-shell--walk-plists
      spec
@@ -654,7 +669,7 @@ combining discovery does not change which sender MUST has precedence."
          (push (plist-get p :t) used-types))
        (when-let* ((builtin (plist-get p :builtin)))
          (push builtin used-builtins))
-       (when (or (member (plist-get p :t) '("image" "editor"))
+       (when (or (member (plist-get p :t) '("image" "editor" "lazy_column"))
                  (plist-member p :open_surface)
                  (plist-member p :template))
          (push p constrained))))
@@ -677,6 +692,7 @@ combining discovery does not change which sender MUST has precedence."
         (error "jetpacs: a template needs the unadvertised feature %S for %s (SPEC 13.8.5)"
                jetpacs-template-feature what))
       (pcase (plist-get p :t)
+        ("lazy_column" (jetpacs-shell--check-list-edges p members what))
         ("image"
          (let* ((url (plist-get p :url))
                 (need (and (stringp url)
@@ -695,11 +711,12 @@ feature %S for %s (SPEC 17.2)" need what))))
 feature %S for %s (SPEC 17.7)" toolbar need what))))))))
 
 (defun jetpacs-shell--check-profile-analysis
-    (analysis types builtins features extensions what)
+    (analysis types builtins features extensions what &optional members)
   "Validate ANALYSIS's discovered profile uses against the live profile.
 The category order matches `jetpacs-shell--check-profile-uses': node types,
 builtins, then constraining features.  Notification metadata contributes only
-builtins/features, matching the explicit SPEC 18.5 path in Gate 1."
+builtins/features, matching the explicit SPEC 18.5 path in Gate 1.
+MEMBERS supplies the target's explicit optional-member advertisement."
   (dolist (type (delete-dups (copy-sequence (plist-get analysis :types))))
     (unless (member type types)
       (error "jetpacs: node type %S is not advertised for %s (SPEC 16.2)"
@@ -711,7 +728,14 @@ builtins/features, matching the explicit SPEC 18.5 path in Gate 1."
       (error "jetpacs: builtin %S is not advertised for %s (SPEC 10.2)"
              builtin what)))
   (dolist (p (plist-get analysis :constrained))
-    (jetpacs-shell--check-features p features what))
+    (if (equal (plist-get p :t) "lazy_column")
+        (progn
+          (jetpacs-shell--check-list-edges p members what)
+          ;; Descendants already have their own analysis entries. Preserve
+          ;; the list's template/descriptor gates without rescanning its rows.
+          (jetpacs-shell--check-features
+           (plist-put (copy-sequence p) :children nil) features what))
+      (jetpacs-shell--check-features p features what)))
   (dolist (builtin
            (delete-dups (copy-sequence
                          (plist-get analysis :meta-builtins))))
@@ -804,10 +828,10 @@ Signals; never sanitizes (a sender MUST is loud)."
       (if spec-analysis
           (dolist (analysis (delq nil (list spec-analysis stale-analysis)))
             (jetpacs-shell--check-profile-analysis
-             analysis types builtins features extensions what))
+             analysis types builtins features extensions what (plist-get profile :members)))
         (dolist (s (delq nil (list spec stale-spec)))
           (jetpacs-shell--check-profile-uses
-           s types builtins features extensions what)
+           s types builtins features extensions what (plist-get profile :members))
           ;; 18.5 notification actions are invisible to the generic walker.
           (dolist (desc (jetpacs-shell--meta-descriptors s))
             (jetpacs-shell--check-builtins desc builtins what)
@@ -908,7 +932,7 @@ separately because SPEC 18.5 places them under the otherwise opaque `:meta'."
                    (if meta
                        (push builtin meta-builtins)
                      (push builtin builtins)))))
-             (when (or (member type '("image" "editor"))
+             (when (or (member type '("image" "editor" "lazy_column"))
                        (plist-member p :open_surface))
                (if meta (push p meta-constrained) (push p constrained))))
            (note-amendment p meta))
@@ -1311,6 +1335,8 @@ evaluated here, its hidden nodes dropped."
     (jetpacs-data-error
      (error "jetpacs: %s: %s (SPEC 13.8)" (nth 1 err) (nth 2 err)))))
 
+(defvar jetpacs-shell--section-bases)
+
 (defvar jetpacs-shell--documented (make-hash-table :test #'equal)
   "Surfaces whose latest push carried its data document (SPEC 13.8).
 A `surface.data' patch only means something against a snapshot the
@@ -1336,6 +1362,7 @@ ERROR) for a patch.  Returns the claimed revision, or nil when a push
 stood in."
   (let ((surface (jetpacs-shell--resolve-surface surface-or-owner))
         (client (jetpacs-client)))
+    (remhash surface jetpacs-shell--section-bases)
     (dolist (op ops) (jetpacs-data-check-op op))
     (if (and client (jetpacs-connected-p)
              (jetpacs-granted-p "data.model" client)
@@ -1504,6 +1531,125 @@ ERROR, not STATUS — a {} result leaves both nil."
              (plist-get error :code)
              (or (plist-get (plist-get error :data) :kind) "?")))
   status)
+
+(defvar jetpacs-shell--section-bases (make-hash-table :test #'equal)
+  "Acknowledged snapshots eligible for SPEC 13.9 section replacement.
+A pending send occupies its slot with a unique token; older callbacks cannot
+replace a newer base.  Data patches and session barriers invalidate the base.")
+
+(defvar jetpacs-shell--force-snapshot nil
+  "Non-nil while recovering a section patch with a complete snapshot.")
+
+(defun jetpacs-shell--section-diff (old new)
+  "Return non-overlapping ID replacements from OLD to NEW, or :whole.
+Only existing authored Node IDs anchor replacements.  An uncovered structural
+change bubbles to its nearest identified ancestor, or requires a full update."
+  (cl-labels
+      ((diff (a b)
+         (cond
+          ((equal a b) nil)
+          (t
+           (let ((nested
+                  (catch 'whole
+                    (cond
+                     ((and (hash-table-p a) (hash-table-p b)
+                           (= (hash-table-count a) (hash-table-count b)))
+                      (let (ops)
+                        (maphash
+                         (lambda (key value)
+                           (let ((next (gethash key b :absent)))
+                             (when (eq next :absent) (throw 'whole :whole))
+                             (setq ops (append ops (diff value next))))) a)
+                        ops))
+                     ((and (vectorp a) (vectorp b) (= (length a) (length b)))
+                      (cl-mapcan #'diff (append a nil) (append b nil)))
+                     ((and (consp a) (keywordp (car a))
+                           (consp b) (keywordp (car b))
+                           (= (length a) (length b)))
+                      (let ((p a) ops)
+                        (while p
+                          (let* ((key (pop p)) (value (pop p)))
+                            (unless (plist-member b key) (throw 'whole :whole))
+                            (unless (equal value (plist-get b key))
+                              (when (or (memq key jetpacs--opaque-members)
+                                        (memq key '(:semantics :template))
+                                        (member (substring (symbol-name key) 1)
+                                                jetpacs-action-hook-keys))
+                                (throw 'whole :whole))
+                              (setq ops (append ops (diff value (plist-get b key)))))))
+                        ops))
+                     (t (throw 'whole :whole))))))
+             (if (not (eq nested :whole)) nested
+               (if (and (listp a) (listp b)
+                        (stringp (plist-get a :t)) (stringp (plist-get b :t))
+                        (stringp (plist-get a :id))
+                        (equal (plist-get a :id) (plist-get b :id)))
+                   (list (list :id (plist-get b :id) :node b))
+                 (throw 'whole :whole))))))))
+    (catch 'whole (diff old new))))
+
+(defun jetpacs-shell--send-snapshot (client surface spec &rest keys)
+  "Send gated SPEC for SURFACE on CLIENT, using sections when safe and smaller.
+KEYS are the ordinary `ebp-client-surface-update' keyword arguments.
+Only acknowledged, same-client snapshots with unchanged metadata qualify.
+Every failure discards the patch base; a failed patch heals with a full push."
+  (let* ((base (gethash surface jetpacs-shell--section-bases))
+         (callback (plist-get keys :callback))
+         (metadata (list (plist-get keys :data) (plist-get keys :stale-spec)
+                         (plist-get keys :stale-after-s)))
+         (eligible (and (not jetpacs-shell--force-snapshot)
+                        (not jetpacs-shell--in-barrier)
+                        (eq (ebp-client-state client) 'ready)
+                        (eq (plist-get base :client) client)
+                        (plist-get base :revision)
+                        (string-prefix-p "app:" surface)
+                        (jetpacs-feature-advertised-p "surface.patch" :app)
+                        (not (plist-get keys :current-view))
+                        (not (plist-get keys :reset-input-ids))
+                        (equal metadata (plist-get base :metadata))))
+         (ops (and eligible
+                   (jetpacs-shell--section-diff (plist-get base :spec) spec)))
+         (patch (and ops (not (eq ops :whole)) (<= (length ops) 1000)
+                     (< (+ 128 (jetpacs-node-wire-bytes (vconcat ops)))
+                        (jetpacs-node-wire-bytes spec))))
+         (token (list :pending t))
+         revision outcome)
+    (puthash surface token jetpacs-shell--section-bases)
+    (cl-labels
+        ((settle ()
+           (when (eq token (gethash surface jetpacs-shell--section-bases))
+             (if (and (equal (car outcome) "applied") (null (cadr outcome)))
+                 (puthash surface
+                          (list :client client :revision revision :spec spec
+                                :metadata metadata)
+                          jetpacs-shell--section-bases)
+               (setcar token :failed)))))
+      (let ((done
+             (lambda (status error)
+               (setq outcome (list status error))
+               (when revision (settle))
+               (when callback (funcall callback status error))
+               (when (and patch (or error (equal status "stale"))
+                          (not (jetpacs-refused-p error)))
+                 ;; Defer recovery so a synchronous sender refusal cannot
+                 ;; reenter this send before its revision is known.
+                 (jetpacs-flow-continue
+                  (lambda ()
+                    (when (eq token (gethash surface jetpacs-shell--section-bases))
+                      (let ((jetpacs-shell--force-snapshot t))
+                        (if (alist-get surface jetpacs-shell--roots nil nil #'equal)
+                            (jetpacs-shell-push-caught surface)
+                          (apply #'jetpacs-shell-push-caught surface
+                                 :spec spec keys))))))))))
+        (setq revision
+              (if patch
+                  (ebp-client-surface-patch client surface
+                                            (plist-get base :revision) ops
+                                            :callback done)
+                (apply #'ebp-client-surface-update client surface spec
+                       (plist-put (copy-sequence keys) :callback done)))))
+      (when outcome (settle)))
+    revision))
 
 (cl-defun jetpacs-shell-push (&optional surface-or-owner
                               &key spec current-view stale-after-s
@@ -1694,7 +1840,7 @@ spec (SPEC 13.4)" current-view)))
               ;; Send; the update result arrives async, the revision now.
               (jetpacs--claim "surface" surface)
               (setq revision
-                    (ebp-client-surface-update
+                    (jetpacs-shell--send-snapshot
                      client surface spec
                      :stale-after-s stale-after-s
                      :stale-spec stale-spec
@@ -1867,6 +2013,7 @@ text changes."
 The barrier flag bypasses the READY guard: SPEC 10.3 step 3 orders required
 surface pushes ahead of replay.  A required capability-gated root remains
 registered but is skipped when this session did not grant its target."
+  (clrhash jetpacs-shell--section-bases)
   (let ((jetpacs-shell--in-barrier t))
     ;; A navigation owed from the PREVIOUS session is unknowable-stale:
     ;; Companion-local `view.switch' while not READY is never reported,

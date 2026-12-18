@@ -476,6 +476,22 @@ step that can ship on its own.
 
 ### Apps lane
 
+Section transport (2026-10-30): shared chrome/shell now use negotiated
+`surface.patch` for identified sections, including Glasspane. See
+[`SECTION-UPDATES.org`](SECTION-UPDATES.org). This avoids retransmitting unchanged
+chrome/views; it still builds and validates the complete candidate. The A2
+row-template/data conversion below remains separate. The [device report](../../jetpacs-baselines/2026-10-30-section-updates/REPORT.org)
+records about 82% smaller reader continuation payloads and 27–35% smaller
+Glasspane agenda mode payloads, with mixed ACK timing. It also isolates existing
+action-token reminting as an open repeatability issue before finer row work.
+
+Current Glasspane audit (2026-10-30): the three named A2 handlers below
+still call `jetpacs-app-defer-refresh`; its production Elisp has no data
+builder, refs/templates, or deferred patch/sync calls. A2 remains outstanding.
+Capture the controlled plain-Jetpacs/Glasspane baseline in
+[`RELEASE-1.0.org`](RELEASE-1.0.org) before converting the first handler; record
+wire-frame and end-to-end timing evidence after conversion.
+
 The rule for authors, as the applet catalog states it: patch with
 `jetpacs-app-defer-patch` or `jetpacs-app-defer-sync`; refresh only when the
 shape of the tree changed. Convert value-only handlers, keyed by what moves:
@@ -541,9 +557,9 @@ beside the one for the refresh it replaced.
 
 ## Deliberately not taken
 
-- Per-node subscription and node-tree patching by identity: parked behind the
-  render-counter measurement (`ebp/slop-docs/A2UI-harvest.md` §8a); trees ride
-  in snapshots until the numbers demand otherwise.
+- Per-node subscriptions remain deferred. Identified section replacement is
+  implemented by amendment 211; see `SECTION-UPDATES.org`. It makes no claim
+  that receiver validation or complete applet building has become incremental.
 - Progressive streaming of a snapshot (§9 of the same harvest).
 - `derivedStateOf` per bound member; node identity plus shared instances give
   the granularity without a scope object per node.

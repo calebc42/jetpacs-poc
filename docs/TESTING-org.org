@@ -1,0 +1,322 @@
+#+TITLE: Org experience testing and polish
+#+TODO: TODO NEXT WAIT | DONE
+#+STARTUP: overview
+
+* Purpose and completion rule
+
+Test the everyday Org experience on the Pixel Tablet through Jetpacs Files,
+Glasspane, and the installed agenda applets (Bloom/Orgzly where available).
+This is a testing backlog, not a report of passing device tests. All cases
+below are unrun. Missing UI is a capability gap to record, not a pass.
+
+Priorities: [#A] correctness and daily workflows; [#B] depth and polish;
+[#C] scale after the small cases work. Complete one vertical workflow before
+expanding the matrix. Use existing commands in [[file:../companion/TESTING.md][Companion testing]]
+and [[file:../test/run-tests.sh][the Elisp runner]]; this document owns the Org scenarios.
+
+For each completed case record: app/screen and entry point; APK version and
+source revision (including local changes); Emacs/Org versions and engine
+location (tablet or host); fixture version; date/timezone; steps; expected
+and actual result; before/after Org text; screenshot/log reference; pass,
+fail, or blocked. A visible success message alone does not prove persistence.
+Reopen the file and check its contents. File a focused fix for every failure,
+then repeat the original case and add a regression at the owning layer.
+
+* First session
+
+Run SETUP-01, AG-01, AG-03, BB-01, BB-02, ED-01, and DATA-01 first.
+That gives a small end-to-end loop: capture a task, see it in the agenda,
+reschedule/complete it, run a block, edit its document, and reopen the result.
+Keep Wikipedia scale runs for after this baseline.
+
+** TODO [#A] SETUP-01 — Prepare a disposable Org test vault
+Use a separate test session/vault and record its configured file roots,
+org-directory, org-agenda-files, capture destination, and ID/index locations.
+Use explicit agenda files, including any intended nested directories.
+Generate Glasspane's existing five-file demo into that test vault with
+=glasspane-demo-setup-org=; its dates shift relative to today. The generator
+resets its own named files, so keep observations and edited fixtures elsewhere.
+Bloom's parity vault uses dates around 2026-10-23: rebase a copy if using it.
+Add a small tasks.org and babel.org for exact expected outcomes below.
+Pass: all intended files are reachable; a deliberately excluded task file
+stays outside the agenda; no personal vault or corpus baseline is modified.
+
+** TODO [#A] SETUP-02 — Establish the device baseline
+Record connected serial, tablet/host engine, installed applets, theme, font
+scale, keyboard, window size, timezone, and effective Org workflow settings.
+Record current agenda and document screenshots before making changes.
+Pass: app and engine connect reliably; the chosen fixture is visibly loaded;
+empty and disconnected screens have an understandable next action.
+
+* Agenda and task workflows
+
+** TODO [#A] AG-01 — Verify the agenda's date and scope matrix
+Create uniquely named tasks scheduled yesterday/today/tomorrow; deadlines
+in the past/today/inside and outside the configured warning window; a task
+with both planning dates; timed and all-day active timestamps; an inactive
+timestamp; an undated TODO; a DONE item; and an archived item.
+Open day/week/upcoming views that each app exposes. Record the exact expected
+membership and ordering under the effective Org settings before comparison.
+Use native Org with the same files, date, timezone, and settings as the semantic
+reference; document intentional app-specific grouping separately.
+Pass: expected rows and dates match, excluded files stay excluded, and each
+row opens its actual heading. Distinguish legitimate scheduled/deadline
+occurrences from accidental duplicate rows.
+
+** TODO [#A] AG-02 — Exercise workflow states, priorities, and filters
+Use file-local =TODO NEXT WAIT | DONE CANCELLED= plus a different global
+sequence; add priorities, file tags, inherited parent tags, and direct tags.
+Switch every exposed filter, clear it, and change state/priority/tags from
+the agenda and heading detail. Test empty results and a long heading title.
+Pass: effective file-local states are respected; filters and counts update;
+clearing filters restores rows; labels remain legible and actions target the
+selected heading even when two headings have the same title.
+
+** TODO [#A] AG-03 — Capture → plan → complete → reopen
+Capture a task through an exposed template; schedule it for today, add a
+deadline, open it from the agenda, change its title, and complete it.
+Repeat with capture cancellation and a second tap while saving.
+Pass: capture creates exactly the intended entry, cancellation creates none,
+agenda/detail refresh without manual restart, and source text plus requested
+LOGBOOK/CLOSED data persist without duplicate entries.
+
+** TODO [#A] AG-04 — Repeaters, overdue tasks, and habits
+Use separate =+1d=, =++1w=, and =.+1w= tasks, including missed occurrences;
+add a habit with history and a scheduled delay. Complete each once.
+Pass: next dates and resulting TODO states match native Org for that fixture;
+habit/history views refresh; the source contains the intended single log.
+Do not assume completion leaves a repeating task in DONE.
+
+** TODO [#B] AG-05 — Calendar boundaries and settings
+Exercise month/year crossings, leap day, date ranges, times, week start,
+agenda span, and org-extend-today-until. Include DST transitions in a
+controlled session and compare host/device timezone interpretations.
+Pass: labels and date-picker round trips agree with the recorded reference;
+no task silently shifts day. Use fixture time or an isolated test clock
+instead of changing the tablet's system time during normal use.
+
+** TODO [#B] AG-06 — Saved views and live invalidation
+Open a supported custom agenda command, edit a matching task, then change
+or remove that command. Also test an empty agenda and a missing agenda file.
+Pass: membership updates after edits; stale views fail clearly; unsupported
+composite/function-backed commands are not offered as misleading flat views.
+Test refresh after an external file edit as well as after an in-app action.
+
+** TODO [#B] AG-07 — Clock and reminder lifecycle
+Clock into a fixture task, switch tasks, background/foreground, then clock
+out. Test one near-future reminder, permission denial, and rescheduling.
+Pass: the active task and elapsed time agree across exposed surfaces;
+LOGBOOK entries persist; rescheduling does not leave an obsolete reminder;
+denial leaves an understandable UI. Record widget behavior if installed.
+
+* Babel blocks
+
+Use only reviewed, self-contained test blocks in the disposable vault.
+Record language enablement and actual interpreter availability separately:
+a loaded Babel backend does not prove Python or a shell exists on the engine.
+Exercise both the rendered source-block Play action and the Org action-menu
+Babel entry point wherever exposed, recording which path each result used.
+
+** TODO [#A] BB-01 — Run, edit, rerun, and persist results
+Start with emacs-lisp =(+ 2 3)= using explicit =:results value replace=;
+expect 5. Change it to =(+ 2 4)=, rerun, and expect one result containing 6.
+Add output, multiline Unicode, and table-valued examples. Reopen after save.
+Pass: the correct block runs, source remains intact, results replace/append
+according to headers, and the displayed and on-disk values agree.
+
+** TODO [#A] BB-02 — Confirm, decline, and disable execution
+Compare both entry points with org-confirm-babel-evaluate enabled, with
+=:eval query=, and with =:eval never=. Accept once and decline once.
+Use a harmless fixture-local counter to detect unintended evaluation.
+Pass: confirmation policy is respected; declining/disabled execution leaves
+counter/results unchanged; prompts and success/failure messages are accurate.
+Source inspection on 2026-10-30 found that the renderer's
+=jetpacs-org-render--execute-src-block= binds confirmation to nil, whereas
+=jetpacs-org-table--babel-run= explicitly checks confirmation. Investigate
+this difference on the device; it is not yet a reproduced device finding.
+
+** TODO [#A] BB-03 — Errors, unavailable interpreters, and recovery
+Run a deliberate Lisp error; try a disabled language and an enabled backend
+whose executable is absent. Then run the successful Lisp block again.
+Pass: the error is visible and useful, previous results are not presented as
+new success, the source is preserved, and subsequent actions still work.
+
+** TODO [#A] BB-04 — Running feedback, timeout, and repeated taps
+Use a finite slow block and a bounded timeout fixture; navigate/back during
+execution, tap Run twice, and retry after failure. Check both entry points.
+Pass: running state is understandable; accidental taps do not silently queue
+extra runs; navigation remains usable; timeout/failure does not report success.
+Record execution count and cleanup of any child process. The table handler
+has =jetpacs-org-babel-timeout= handling; the renderer action has no equivalent
+wrapper in the inspected source. Establish actual responsiveness and timeout
+limits before trying larger workloads; avoid unbounded loops.
+
+** TODO [#A] BB-05 — Stale source and reconnect around execution
+Render a block, then edit/move/delete it before invoking its old action.
+Repeat after an external file edit. Disconnect around a bounded run and
+reconnect; inspect both results and the fixture counter.
+Pass: stale actions never execute a different block; source conflicts are
+visible; delivery retry does not silently rerun a completed side effect.
+Record any crash window separately rather than claiming arbitrary external
+Babel side effects have exactly-once guarantees.
+
+** TODO [#B] BB-06 — Header arguments and richer results
+Test named blocks, inherited header arguments, =:var= with a named table,
+=:results output/value/table/file=, =replace/append=, and =:cache yes= with
+changed inputs. Keep file outputs inside the test vault. Test sessions and
+noweb only where enabled, recording missing capability explicitly.
+Pass: native Org and the device path produce equivalent results; result links
+open the right file; wide/large output remains readable without breaking scroll.
+
+* Reading, editing, and Org structure
+
+** TODO [#A] ED-01 — Reader/editor round trip with the tablet keyboard
+Edit a heading and body containing emoji, accented text, Org emphasis, and
+links. Use selection, paste, undo/redo where exposed, then reader/editor
+switching. Repeat in landscape and a narrow split-screen window.
+Pass: cursor/selection and text remain correct, the keyboard does not cover
+the active field or save action, and no edit disappears on navigation.
+
+** TODO [#A] ED-02 — Outline, checkboxes, and structural edits
+Fold nested subtrees; toggle checklist items with statistics cookies;
+insert a sibling/child; promote/demote and move a subtree; narrow and widen.
+Pass: the correct subtree moves intact with its properties/body/children;
+checkbox statistics follow Org settings; fold state and current location stay
+understandable; undo restores the operation where supported.
+
+** TODO [#A] ED-03 — Links, IDs, and back navigation
+Exercise same-file heading/CUSTOM_ID links, cross-file links with a search
+suffix, ID links, broken links, and a three-document chain. Rename/move a
+fixture heading and revisit it through every applicable link type.
+Pass: supported links land at the intended destination; Back restores a useful
+position and document chrome; unresolved links explain the failure. A link
+outside configured roots is refused without losing the current document.
+
+** TODO [#B] ED-04 — Tables and formulas
+Edit/insert/delete cells, rows, and columns; test alignment cookies, a wide
+table, numeric formatting, and a small deterministic TBLFM calculation.
+Pass: source and rendered cells agree, formulas produce the native Org value,
+and horizontal scrolling does not cause accidental cell edits.
+
+** TODO [#B] ED-05 — Properties, drawers, attachments, and syntax coverage
+Use Glasspane's feature lab and the bundled Org walkthrough for property and
+LOGBOOK drawers, lists, quotes, examples, footnotes, citations, images, and
+attachments. Record intentional fallback for unsupported presentation.
+Pass: rendering preserves meaning and source text; attachment paths resolve
+relative to the correct note; expanding drawers does not move edit targets;
+missing resources have useful fallback. Reading alone must not run Babel.
+
+** TODO [#A] ED-06 — Refile, archive, and cross-view identity
+Refile a task across files; archive a subtree; revisit it through agenda,
+search, and an ID link. Test duplicate titles and destination cancellation.
+Pass: one intact subtree reaches the intended destination; ordinary agenda
+membership updates; IDs and supported links remain correct; cancellation
+leaves both files unchanged. Record the configured archive policy.
+
+* Persistence and polish across workflows
+
+** TODO [#A] DATA-01 — Reopen, reconnect, and process restart
+After a task change and a document edit, navigate away and reopen; disconnect
+and reconnect; then restart the Companion and engine separately in the test
+session. Repeat once while an edit is still pending.
+Pass: saved text survives; pending/failed state is explicit; replay creates
+no duplicate capture, log, or completion; local draft handling is predictable.
+
+** TODO [#A] DATA-02 — External edit and save failure
+Modify a fixture from a second editor while open on the tablet. Use a
+controlled unwritable copy to exercise save failure, then restore access.
+Pass: conflicts/failures are visible, neither version is silently discarded,
+and retry saves the intended content without a false success indication.
+
+** TODO [#B] UX-01 — Tablet comfort and accessibility sweep
+Repeat the first-session workflow in portrait, landscape, split-screen,
+light/dark themes, and increased font size. Try touch, hardware keyboard
+where available, and TalkBack for the main task/block actions.
+Pass: readable labels and contrast, reachable controls, sensible focus/back
+order, useful empty/loading/error states, no clipped dialogs, and stable
+scroll after refresh. Capture the exact gesture and before/after screenshot
+for every friction point; distinguish cosmetic, blocking, and data-loss issues.
+
+* Wikipedia stress ladder
+
+The corpus has existing host-side benchmark results; those are not evidence
+of Jetpacs tablet performance. Its README explicitly calls for a separate UI
+run. Use copies and a dedicated index; keep bulk articles out of agenda scope
+until explicitly testing a mixed workload. See [[file:../../wikipedia-corpus/README.md][corpus setup and limitations]].
+
+** TODO [#B] PERF-01 — Short, typical, large, and table-heavy documents
+Start with these manifest-selected files under =org-10000/notes/=:
+- =enwiki-75523728.org=: 10:20, 1,084 bytes.
+- =enwiki-31020227.org=: 2011 Sun Belt Conference men's basketball tournament,
+  39,045 bytes (the upper middle file by size in the current manifest).
+- =enwiki-44023932.org=: 't Lam, Woudsend, 1,105,706 bytes (largest).
+Select an additional table-heavy file by inspecting its contents.
+Open, scroll, fold, follow links, edit near the end, save, and reopen each.
+Pass: no crash or corruption; large content has usable loading/truncation
+feedback; opening and Back retain the right document and location.
+
+** TODO [#C] PERF-02 — Grow 100 → 1,000 → 10,000 articles
+Use a fixed recorded subset/order. At each tier measure cold/warm vault
+opening, document opening, search, link following, and edit-to-visible-update.
+Record first run separately and at least five warm runs (median and worst),
+engine and Companion memory, indexing completion, and any ANR/frame stalls.
+Pass: the workflow remains usable with correct counts/content. Establish
+numeric latency/memory budgets from the baseline before declaring a tier a
+performance pass. Stop escalation on corruption, repeated crashes, or a
+blocked UI; preserve the smallest reproducer.
+
+** TODO [#C] PERF-03 — Large file versus many files; mixed agenda workload
+Reuse copied corpus layouts with 1/10/100/1,000 article headings per file
+and article/section IDs. Separate indexing cost from native presentation.
+Keep a fixed task fixture alongside the articles; first leave articles outside
+agenda scope, then deliberately include a recorded subset and compare.
+Pass: task results are unchanged by unrelated prose; capture, completion,
+Babel, and document edits remain usable while the larger vault is indexed.
+
+** TODO [#A] PERF-04 — Encoded-size boundaries and complete large-document workflows
+Use copied 64/128/256/512 KiB and 1/2 MiB documents. Record raw UTF-8 bytes,
+JCS-encoded bytes, characters, headings, lines and style spans. Include dense
+Org, sparse prose, tables, long lines, quotes/backslashes, control escaping,
+and non-BMP Unicode. Test just below/at/above every effective negotiated cap.
+
+Verify which reader/editor actually opens; inspect all intended content and
+navigate to the end. Type at beginning/middle/end, exercise IME composition,
+paste/delete, undo/redo, save/reopen, reconnect/resync, process death and
+concurrent Emacs edits. Verify hashes and exact Unicode text after every save.
+A successful surface ACK or read-only truncated fallback does not demonstrate
+large-document editing or complete reading. No test raises production limits
+without first closing the documented save, rendering and recovery gaps.
+
+Pass: content remains reachable, unsupported editing is explained, no accepted
+edit becomes unsavable because of an event cap, recovery preserves the agreed
+sync semantics, and measured UI latency/memory meet the selected release
+budget. See [[file:RELEASE-1.0.org][LARGE-01 through LARGE-05]] and
+[[file:../../jetpacs-baselines/2026-10-30-editor-limits/REPORT.org][the initial constraint investigation]].
+
+* Regression owners and existing evidence
+
+Use these suites as starting points when a device case exposes a defect.
+Their presence is not a claim that the scenarios above already pass.
+
+- Agenda/custom views: [[file:../emacs/jetpacs-org-mode.el][shared Org adapter]],
+  [[file:../test/jetpacs-org-reminders-test.el][agenda/reminder tests]],
+  [[file:../../glasspane/glasspane-agenda.el][Glasspane agenda]], and
+  [[file:../../bloom-native/test-elisp/bloom-test.el][Bloom tests]].
+- Babel and tables: [[file:../emacs/jetpacs-org-render.el][source-block rendering/action]],
+  [[file:../emacs/jetpacs-org-table.el][table/Babel action flow]],
+  [[file:../test/jetpacs-org-render-test.el][renderer tests]] (already check saved results and stale-source rejection),
+  and [[file:../test/jetpacs-org-table-test.el][table tests]].
+- Task operations: [[file:../test/jetpacs-org-dialogs-test.el][heading/dialog tests]],
+  [[file:../test/jetpacs-org-capture-test.el][capture]],
+  [[file:../test/jetpacs-org-habits-test.el][habits]], and
+  [[file:../test/jetpacs-org-clock-test.el][clock]].
+- Documents: [[file:../test/jetpacs-reader-org-test.el][reader]],
+  [[file:../test/jetpacs-editor-org-test.el][editor]],
+  [[file:../test/jetpacs-org-structure-test.el][structure]], and
+  [[file:../test/jetpacs-org-links-test.el][links]].
+- Fixtures: [[file:../../glasspane/glasspane-demo.el][Glasspane generator]],
+  [[file:../../bloom-native/fixtures/parity-vault][Bloom parity vault]], and
+  [[file:../org/README.md][bundled Org walkthrough provenance]].
+- Org semantics: inspect definitions in the exact local
+  [[file:../../emacs/emacs/lisp/org/][Org checkout]]; compare to the actual engine's version.
+  Do not silently put the external checkout on the runtime load-path.

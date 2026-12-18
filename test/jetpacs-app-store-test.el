@@ -72,6 +72,8 @@
           (jetpacs-app-store--edit nil)
           (jetpacs-apps--registry nil)
           (jetpacs-apps--current nil)
+          (jetpacs-apps--current-route nil)
+          (jetpacs-apps-default-app nil)
           (jetpacs-app-store-test--lifecycle nil)
           (toasts nil) (notices nil) (pushed 0))
      (cl-letf (((symbol-function 'jetpacs-flow-continue)
@@ -151,6 +153,52 @@
       (setq jetpacs-app-store-installed '("wrong.el"))
       (load jetpacs-app-store-file nil 'nomessage)
       (should-not jetpacs-app-store-installed))))
+
+(ert-deftest jetpacs-app-store-disable-keeps-choice-on-persist-failure ()
+  "A failed Disable preserves the saved choice and live registration."
+  (jetpacs-app-store-test--env
+    (let ((jetpacs-app-store-packaged-apps
+           jetpacs-app-store-test--packaged))
+      (setq jetpacs-app-store-installed
+            (list "first.el" "packaged-test.el" "last.el"))
+      (jetpacs-app-store--persist)
+      (jetpacs-app-store-test--register)
+      (let ((before (copy-sequence jetpacs-app-store-installed))
+            (entry (jetpacs-app-store--entry "packaged-test.el")))
+        (cl-letf (((symbol-function 'jetpacs-app-store--persist)
+                   (lambda () (signal 'file-error '("Disk full")))))
+          (should-error (jetpacs-app-store--disable-packaged entry)
+                        :type 'file-error))
+        (should (equal jetpacs-app-store-installed before))
+        (should (assoc "packaged-test" jetpacs-apps--registry))
+        (should (equal jetpacs-app-store-test--lifecycle '(register)))
+        ;; Retrying succeeds and saves only the requested removal.
+        (should (jetpacs-app-store--disable-packaged entry))
+        (setq jetpacs-app-store-installed nil)
+        (load jetpacs-app-store-file nil 'nomessage)
+        (should (equal jetpacs-app-store-installed '("first.el" "last.el")))))))
+
+(ert-deftest jetpacs-app-store-uninstall-keeps-choice-on-persist-failure ()
+  "A failed Uninstall preserves the bundle and permits a later retry."
+  (jetpacs-app-store-test--env
+    (let* ((dir (jetpacs-app-store--adopt-dir))
+           (bundle (expand-file-name "notes.el" dir)))
+      (make-directory dir t)
+      (with-temp-file bundle (insert ";;; notes.el --- Notes\n"))
+      (setq jetpacs-app-store-installed (list "first.el" "notes.el" "last.el"))
+      (jetpacs-app-store--persist)
+      (let ((before (copy-sequence jetpacs-app-store-installed)))
+        (cl-letf (((symbol-function 'jetpacs-app-store--persist)
+                   (lambda () (signal 'file-error '("Disk full")))))
+          (should-error (jetpacs-app-store--uninstall "notes.el")
+                        :type 'file-error))
+        (should (equal jetpacs-app-store-installed before))
+        (should (file-exists-p bundle))
+        (jetpacs-app-store--uninstall "notes.el")
+        (should-not (file-exists-p bundle))
+        (setq jetpacs-app-store-installed nil)
+        (load jetpacs-app-store-file nil 'nomessage)
+        (should (equal jetpacs-app-store-installed '("first.el" "last.el")))))))
 
 (ert-deftest jetpacs-app-store-packaged-boot-is-opt-in ()
   "A fresh boot is inert; a persisted enable activates the packaged app."
@@ -513,6 +561,39 @@ second Files editor."
                          :value "a much longer replacement body")
                    nil)
                   'rejected)))))
+
+(ert-deftest jetpacs-app-store-default-app-persists-boots-and-clears-on-disable ()
+  "Setting a default launch app persists in `apps.el', seeds boot, and clears on Disable."
+  (jetpacs-app-store-test--env
+    (let ((jetpacs-app-store-packaged-apps
+           jetpacs-app-store-test--packaged))
+      (should (eq (jetpacs-app-store--action-install
+                   '(:bundle "packaged-test.el") nil)
+                  'accepted))
+      (should (eq (jetpacs-apps--action-set-default
+                   '(:app "packaged-test" :surface "app:packaged-test")
+                   '(:surface "app:jetpacs.app-store"))
+                  'accepted))
+      (should (equal jetpacs-apps-default-app "packaged-test"))
+      (let ((json (jetpacs-node->canonical-json (jetpacs-app-store--view))))
+        (should (string-search "Default launch app" json))
+        (should (string-search "Opens Packaged Test on startup" json)))
+      ;; Cold boot restores `jetpacs-apps-default-app' and seeds `jetpacs-apps--current'.
+      (setq jetpacs-app-store-installed nil
+            jetpacs-apps--registry nil
+            jetpacs-apps--current nil
+            jetpacs-apps-default-app nil)
+      (jetpacs-app-store-boot)
+      (should (equal jetpacs-apps-default-app "packaged-test"))
+      (should (equal jetpacs-apps--current "packaged-test"))
+      ;; Disabling the default app clears the persisted default too.
+      (should (eq (jetpacs-app-store--action-disable
+                   '(:bundle "packaged-test.el") nil)
+                  'accepted))
+      (should-not jetpacs-apps-default-app)
+      (setq jetpacs-apps-default-app "stale")
+      (load jetpacs-app-store-file nil 'nomessage)
+      (should-not jetpacs-apps-default-app))))
 
 (provide 'jetpacs-app-store-test)
 ;;; jetpacs-app-store-test.el ends here

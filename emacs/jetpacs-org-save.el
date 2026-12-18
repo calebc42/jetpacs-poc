@@ -74,6 +74,8 @@ render never writes."
              (save-silently t))
         (jetpacs-org-save--run-prewrite true buffer)
         (save-buffer)
+        (when (fboundp 'jetpacs-files-note-buffer-saved)
+          (jetpacs-files-note-buffer-saved buffer))
         ;; Capture the file before optional callbacks: the durable save
         ;; is complete, and neither post-save hooks nor cache cleanup may
         ;; revise that verdict.

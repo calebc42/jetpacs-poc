@@ -75,6 +75,7 @@ enum class Material3FabSize(override val wire: String) : WireEnum {
 enum class Material3ChronometerStyle(override val wire: String) : WireEnum {
     Body("body"),
     Caption("caption"),
+    Display("display"),
     Headline("headline"),
     Mono("mono"),
     Title("title");

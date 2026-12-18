@@ -30,6 +30,7 @@
 (require 'org)
 (require 'org-element)
 (require 'org-id)
+(require 'oc)
 (require 'ebp-org)
 (require 'jetpacs-surfaces)
 (require 'jetpacs-widgets)
@@ -51,6 +52,18 @@
 Each function is called with (ID SOURCE-BUFFER) and returns a non-empty
 title or nil; the first title wins.  Org's own id index is the fallback.
 Functions must not signal or edit.")
+
+(defvar jetpacs-org-inline-cite-label-functions nil
+  "Abnormal hook returning a concise label for an `org-cite' KEY.
+Each function is called with (KEY SOURCE-BUFFER) and returns a non-empty
+string or nil; the first answer wins, defaulting to \"@KEY\".
+Functions must not signal or edit.")
+
+(defvar jetpacs-org-inline-cite-action-functions nil
+  "Abnormal hook returning an action descriptor for an `org-cite' KEY.
+Each function is called with (KEY SOURCE-BUFFER POS) and returns an EBP
+action descriptor or nil.  When nil, interactive renders fall back to
+`jetpacs.org.cite.open' at the exposed buffer position.")
 
 (defvar jetpacs-org-inline-link-tally nil
   "Count of tappable links rendered, when a caller binds it to a number.
@@ -140,16 +153,24 @@ readable label.  Return non-nil when OBJECT lay inside the copy."
         (put-text-property (1+ beg) end 'jetpacs-org-inline--hide t))
       t)))
 
+(defun jetpacs-org-inline--cite-label (key source-buffer)
+  "Return display label for citation KEY in SOURCE-BUFFER."
+  (or (run-hook-with-args-until-success
+       'jetpacs-org-inline-cite-label-functions key source-buffer)
+      (concat "@" key)))
+
 (defun jetpacs-org-inline-spans (text &optional inline weight color source-start)
   "Render Org emphasis in TEXT as native spans without its delimiters.
 INLINE parses a heading or label; otherwise parse full Org elements so code,
 examples, keywords and fixed-width text remain literal.  WEIGHT and COLOR
 supply base styling.  SOURCE-START maps TEXT to the current Org buffer for
-footnote and link taps.  Only the temporary presentation copy is modified.
-Return nil when there is no emphasis or the native budget cannot fit it.
-RichSpan has no strike decoration; strike-through loses only its markers."
+footnote, citation and link taps.  Only the temporary presentation copy is
+modified.  Return nil when there is no emphasis or the native budget cannot
+fit it.  RichSpan has no strike decoration; strike-through loses only its
+markers."
   (when (and (jetpacs-node-advertised-p "rich_text")
              (or (string-match-p "[*_/+~=]" text)
+                 (string-search "[cite" text)
                  (and source-start
                       (or (string-search "[fn:" text)
                           (string-match-p org-link-any-re text)))))
@@ -162,9 +183,10 @@ RichSpan has no strike decoration; strike-through loses only its markers."
                      (let ((org-inhibit-startup t)) (delay-mode-hooks (org-mode)))
                      (org-element-parse-buffer))))
            (objects (org-element-map tree '(bold italic underline strike-through
-                                                 code verbatim footnote-reference link)
+                                                 code verbatim footnote-reference
+                                                 citation citation-reference link)
                       #'identity))
-           spans exposed links)
+           spans exposed links cites)
       (when objects
         (with-temp-buffer
           (insert text)
@@ -183,11 +205,70 @@ RichSpan has no strike decoration; strike-through loses only its markers."
                                         'jetpacs-org-inline--color "secondary"
                                         'jetpacs-org-inline--bg
                                         jetpacs-org-inline-literal-background)))))
-              (when (and (not (memq type '(footnote-reference link)))
+              (when (and (not (memq type '(footnote-reference citation
+                                           citation-reference link)))
                          (<= (point-min) beg cb ce (1+ ce) (point-max)))
                 (put-text-property beg cb 'jetpacs-org-inline--hide t)
                 (put-text-property ce (1+ ce) 'jetpacs-org-inline--hide t)
                 (when attributes (add-text-properties cb ce attributes)))))
+          (dolist (object objects)
+            (when (and (eq (org-element-type object) 'citation)
+                       (not (org-element-lineage object '(footnote-reference))))
+              (let ((beg (org-element-property :begin object))
+                    (cb (org-element-property :contents-begin object)))
+                (when (and beg cb (<= (point-min) beg (1+ beg) cb (point-max)))
+                  (put-text-property beg (1+ beg)
+                                     'jetpacs-org-inline--replacement "[")
+                  (when (< (1+ beg) cb)
+                    (put-text-property (1+ beg) cb
+                                       'jetpacs-org-inline--hide t))))))
+          (dolist (object objects)
+            (when (and (eq (org-element-type object) 'citation-reference)
+                       (not (org-element-lineage object '(footnote-reference))))
+              (let* ((key (org-element-property :key object))
+                     (rbeg (org-element-property :begin object))
+                     (rend (- (org-element-property :end object)
+                              (or (org-element-property :post-blank object) 0))))
+                (when (and (stringp key) (not (string-empty-p key))
+                           rbeg rend (<= (point-min) rbeg rend (point-max)))
+                  (save-excursion
+                    (goto-char rbeg)
+                    (when (search-forward (concat "@" key) rend t)
+                      (let* ((kbeg (match-beginning 0))
+                             (kend (match-end 0))
+                             (pos (and source-start (+ source-start (1- kbeg))))
+                             (label (jetpacs-org-inline--cite-label
+                                     key source-buffer))
+                             (custom-act
+                              (and pos
+                                   (run-hook-with-args-until-success
+                                    'jetpacs-org-inline-cite-action-functions
+                                    key source-buffer pos)))
+                             (action
+                              (or custom-act
+                                  (and pos
+                                       (with-current-buffer source-buffer
+                                         (jetpacs-action
+                                          "jetpacs.org.cite.open"
+                                          :args (list :buffer (buffer-name)
+                                                      :pos pos
+                                                      :tick (buffer-chars-modified-tick))))))))
+                        (set-text-properties kbeg kend nil)
+                        (add-text-properties
+                         kbeg (1+ kbeg)
+                         (append
+                          (list 'jetpacs-org-inline--replacement label
+                                'jetpacs-org-inline--color "primary")
+                          (when action
+                            (list 'jetpacs-org-inline--action action
+                                  'jetpacs-org-inline--underline t))))
+                        (when (< (1+ kbeg) kend)
+                          (put-text-property (1+ kbeg) kend
+                                             'jetpacs-org-inline--hide t))
+                        (when (and pos (null custom-act))
+                          (push pos cites))
+                        (when (and pos custom-act jetpacs-org-inline-link-tally)
+                          (cl-incf jetpacs-org-inline-link-tally)))))))))
           (when source-start
             ;; Links first: a reference's own pass below clears any link
             ;; nested inside the note text it hides.
@@ -252,10 +333,13 @@ RichSpan has no strike decoration; strike-through loses only its markers."
           (with-current-buffer source-buffer
             (dolist (pos exposed)
               (jetpacs-buffer-expose (buffer-name) pos "jetpacs.org.footnote.open"))
+            (dolist (pos cites)
+              (jetpacs-buffer-expose (buffer-name) pos "jetpacs.org.cite.open"))
             (dolist (pos links)
               (jetpacs-buffer-expose (buffer-name) pos "jetpacs.org.follow")))
           (when jetpacs-org-inline-link-tally
-            (cl-incf jetpacs-org-inline-link-tally (length links)))
+            (cl-incf jetpacs-org-inline-link-tally
+                     (+ (length links) (length cites))))
           spans)))))
 
 (defun jetpacs-org-inline-prose (text &optional inline color source-start)

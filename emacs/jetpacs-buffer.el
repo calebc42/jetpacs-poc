@@ -973,6 +973,42 @@ carries neither.  The content does, which beats the alternative — the
 
 ;; --- Region -> nodes --------------------------------------------------------
 
+(defvar jetpacs-buffer-region-end nil
+  "End of the source successfully consumed by the latest region render.")
+
+(defvar jetpacs-buffer-run-chars nil
+  "Target character bound for fragments of unusually long source lines.
+Lines no longer than four times this value stay intact.  Longer lines use
+stable word boundaries with fragments bounded by this value.")
+
+(defun jetpacs-buffer--fragment-boundary (hard floor chars)
+  "Prefer whitespace before HARD, no earlier than FLOOR, for CHARS fragments."
+  (save-excursion
+    (goto-char hard)
+    (if (re-search-backward "[ \t]" (max floor (- hard (min 128 (/ chars 4)))) t)
+        (1+ (point))
+      hard)))
+
+(defun jetpacs-buffer-fragment-end (start end chars)
+  "Return a stable source-fragment endpoint after START, bounded by END.
+Ordinary physical lines up to 4 * CHARS stay whole.  Longer lines use a
+CHARS-sized grid with room for whitespace boundaries, avoiding broken words
+where possible.  Source characters are never trimmed or normalized."
+  (save-excursion
+    (goto-char start)
+    (let* ((bol (line-beginning-position))
+           (eol (line-end-position))
+           (stride (- chars (min 128 (/ chars 4)))))
+      (if (<= (- eol bol) (* 4 chars)) (min end eol)
+        (let* ((hard (+ bol (* (1+ (/ (- start bol) stride)) stride)))
+               (boundary (if (>= hard eol) eol
+                           (jetpacs-buffer--fragment-boundary hard bol chars))))
+          (when (<= boundary start)
+            (setq hard (+ hard stride)
+                  boundary (if (>= hard eol) eol
+                             (jetpacs-buffer--fragment-boundary hard bol chars))))
+          (min end boundary))))))
+
 (defun jetpacs-buffer--render-region (beg end buffer-name &optional mark-pos)
   "Return a list of `rich_text' nodes for [BEG, END) of the current buffer.
 One node per line; blank lines keep their vertical space.  Bounded by
@@ -1004,6 +1040,8 @@ containing that position as the scroll target (`:scroll_here')."
                                                  (line-number-at-pos end))))))
          (ln (and jetpacs-line-numbers (line-number-at-pos beg)))
          (count 0)
+         (consumed beg)
+         (source-ends (make-hash-table :test #'eq))
          (truncated nil)
          pending
          (pending-count 0)
@@ -1019,6 +1057,7 @@ containing that position as the scroll target (`:scroll_here')."
            ;; existing final `nreverse' preserves source order.
            (dolist (candidate batch)
              (jetpacs-buffer--expose-node-taps candidate buffer-name)
+             (setq consumed (gethash candidate source-ends consumed))
              (push candidate nodes)))
          (flush ()
            ;; Return non-nil when every pending node fits.  On overflow,
@@ -1043,8 +1082,11 @@ containing that position as the scroll target (`:scroll_here')."
         (goto-char beg)
         (cl-block walk
           (while (and (< (point) end) (< count jetpacs-buffer-max-lines))
-          (let* ((bol (line-beginning-position))
-                 (eol (min end (line-end-position)))
+          (let* ((bol (point))
+                 (source-eol (min end (line-end-position)))
+                 (eol (if jetpacs-buffer-run-chars
+                          (jetpacs-buffer-fragment-end bol source-eol jetpacs-buffer-run-chars)
+                        source-eol))
                  ;; SPEC 23.1: build without recording.  The exposures are
                  ;; taken from the node below, once it has survived both
                  ;; budgets — see `jetpacs-buffer--defer-exposure'.
@@ -1090,6 +1132,12 @@ containing that position as the scroll target (`:scroll_here')."
                   ;; SPEC 4.5: `max_rich_spans' is an AGGREGATE count
                   ;; across one SurfaceSpec, so spend it down across
                   ;; lines — a per-line cap would sail past it.
+                  (when (and jetpacs-buffer-run-chars spans-left
+                             (> (length spans) spans-left))
+                    ;; Never advance a continuation past discarded spans.
+                    (when bytes-left (flush))
+                    (setq truncated t)
+                    (cl-return-from walk))
                   (when spans-left
                     (when (> (length spans) spans-left)
                       (setq spans (jetpacs-buffer-cap-spans spans spans-left)
@@ -1118,6 +1166,8 @@ containing that position as the scroll target (`:scroll_here')."
                     (setq node transformed))))
               (setq node (jetpacs-buffer--key-node
                           node bol eol buffer-name))
+              (puthash node (if (< eol source-eol) eol (min end (1+ eol)))
+                       source-ends)
               (setq count (1+ count))
               ;; Exact wire sizing remains mandatory, but serialize a bounded
               ;; array rather than every line independently.  Long Org files
@@ -1141,19 +1191,21 @@ containing that position as the scroll target (`:scroll_here')."
               (when (or exhausted (and spans-left (<= spans-left 0)))
                 (when bytes-left (flush))
                 (setq truncated t)
-                (cl-return-from walk))))
+                (cl-return-from walk)))
             (when ln (setq ln (1+ ln)))
-            (forward-line 1))
+            (goto-char (if (< eol source-eol) eol (min end (1+ eol))))))
           ;; Commit the final short batch at EOF or the line cap.  A failed
           ;; flush already retained only the fitting prefix and marks the
           ;; visible truncation below.
-          (when (and bytes-left pending) (flush)))))
+          (when (and bytes-left pending) (flush))
+          (unless truncated (setq consumed (point))))))
+    (setq jetpacs-buffer-region-end consumed)
     ;; Hand what is left back to a shared budget, so the next region in
     ;; this spec starts where this one stopped.
     (when jetpacs-buffer-budget
       (setcar jetpacs-buffer-budget spans-left)
       (setcdr jetpacs-buffer-budget bytes-left))
-    (when truncated
+    (when (and truncated (not jetpacs-buffer-run-chars))
       (push (jetpacs-buffer--key-node
              (jetpacs-text "… output truncated (surface budget)"
                            :style "caption")

@@ -6,3 +6,7 @@
 05 {"items":[{"icon":"reply","label":"Reply","on_tap":{"action":"mail.reply"}},{"icon":"archive","label":"Archive","on_tap":{"action":"mail.archive"}}],"t":"material3.fab_menu"}
 06 {"collapse_on_scroll":true,"color":"primary","icon":"add","label":"Capture","menu":[{"icon":"add_task","label":"New task","on_tap":{"action":"note.task"}}],"on_tap":{"action":"note.capture"},"t":"material3.fab"}
 07 {"base_ms":1761690600000,"color":"success","content_description":"Elapsed","style":"title","t":"material3.chronometer"}
+08 {"id":"focus_min","label":"Focus","max":240,"min":1,"step":5,"t":"material3.stepper","unit":"min","value":25}
+09 {"allow_half":true,"allow_zero":true,"id":"game_rating","label":"Rating","max":10,"t":"material3.rating_bar","value":8.5}
+10 {"allow_add":true,"hint":"Add platform","id":"platforms","label":"Platforms","options":[{"icon":"sports_esports","label":"Steam Deck","value":"Steam Deck"},{"label":"Switch","value":"Switch"}],"t":"material3.chip_input","values":["Steam Deck"]}
+11 {"allow_clear":true,"id":"area_color","label":"Color","swatches":[{"color":"#2E9E5B","label":"Green","value":"green"},{"color":"#2B7DE9","label":"Blue","value":"blue"}],"t":"material3.color_swatches","value":"green"}

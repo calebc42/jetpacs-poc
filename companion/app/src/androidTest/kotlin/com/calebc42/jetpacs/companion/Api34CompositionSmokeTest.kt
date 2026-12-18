@@ -122,26 +122,41 @@ class Api34CompositionSmokeTest {
     }
 
     @Test
-    fun experimentalDesignPreferenceSurvivesReceiverRecreation() {
+    fun designPreferenceDefaultsOnAndPreservesExplicitChoices() {
         val app = ApplicationProvider.getApplicationContext<JetpacsApplication>()
-        val original = ExperimentalElispDesignRuntime.isEnabled(app)
+        val preferences = app.getSharedPreferences("jetpacs_experiments", android.content.Context.MODE_PRIVATE)
+        val key = "elisp_design_runtime_enabled"
+        val hadPreference = preferences.contains(key)
+        val original = ElispDesignRuntime.isEnabled(app)
         try {
-            assertTrue(ExperimentalElispDesignRuntime.persist(app, !original))
-            assertEquals(!original, ExperimentalElispDesignRuntime.isEnabled(app))
+            assertTrue(preferences.edit().remove(key).commit())
+            assertTrue(ElispDesignRuntime.isEnabled(app))
+            for (saved in listOf(false, true)) {
+                assertTrue(preferences.edit().putBoolean(key, saved).commit())
+                assertEquals(saved, ElispDesignRuntime.isEnabled(app))
+            }
+            assertTrue(ElispDesignRuntime.persist(app, !original))
+            assertEquals(!original, ElispDesignRuntime.isEnabled(app))
             assertEquals(
                 !original,
-                ExperimentalElispDesignRuntime.isEnabled(
+                ElispDesignRuntime.isEnabled(
                     ApplicationProvider.getApplicationContext(),
                 ),
             )
         } finally {
-            assertTrue(ExperimentalElispDesignRuntime.persist(app, original))
+            if (hadPreference) {
+                assertTrue(ElispDesignRuntime.persist(app, original))
+            } else {
+                assertTrue(preferences.edit().remove(key).commit())
+            }
         }
     }
 
     private companion object {
         val EXPECTED_CAPS = setOf(
             "settings.open", "intent.start", "app.launch", "apps.list",
+            "usage.stats", "calendar.events", "health.steps",
+            "file.stage", "file.open",
             "shortcut.pin", "shortcuts.set", "vibrate", "tts.speak",
             "volume.set", "ringer.mode", "flashlight", "media.key",
             "clipboard.read", "screen.keep_on", "brightness.set", "dnd.set",

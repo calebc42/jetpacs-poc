@@ -1,0 +1,257 @@
+#+TITLE: Jetpacs 1.0 scope and release qualification
+#+TODO: TODO NEXT WAIT | DONE
+#+STARTUP: overview
+
+* Accepted product scope
+
+- Supported applets: Glasspane, Orgzly, Harp, and Bloom.
+- Primary work: everyday Org workflows and developer experience for building
+  Org applications on Jetpacs. Use [[file:TESTING-org.org][Org experience cases]] for behavior.
+- Android floor: retain Android 14/API 34. Qualify Android 14, Android 15,
+  and the available Pixel Tablet (Android 17/API 37); record physical versus
+  emulator evidence explicitly. Availability of one device is not evidence
+  for every supported OS/device combination.
+- Elisp design runtime: supported and enabled by default when no receiver
+  preference exists. Preserve explicit saved choices; keep the off setting
+  for compatibility and controlled comparisons. Promotion does not claim
+  that accessibility/performance/device qualification is complete.
+- Engine/configuration goal: ordinary configurable Emacs, with no prescribed
+  personal init. Support is conditional on required Emacs/Org APIs, negotiated
+  EBP features, and documented package dependencies, not on one exact init.
+  Arbitrary user advice, hooks, and external executables cannot be exhaustively
+  certified. Publish tested versions/configurations and actionable diagnostics.
+
+* Engine and configuration matrix
+
+** TODO [#A] ENG-01 — Qualify engine locations separately
+Test bundled on-device Emacs, standalone Android Emacs, and a host Emacs
+connected to the Companion. Record exact Emacs/Org and package versions,
+configuration digest, enabled capabilities, and filesystem/transport layout.
+Host performance is not evidence of tablet-engine performance. Keep local
+and remote transport results separate; include latency/disconnection recovery.
+
+** TODO [#A] ENG-02 — Test customization without requiring a clean init
+Use a minimal reference configuration, a realistic configured Org setup,
+and a recorded copy of the user's configuration in a disposable vault.
+Vary TODO sequences, capture templates, agenda scope/custom commands,
+logging/hooks, ID locations, Babel languages/header arguments, and key
+package combinations. Explicitly test reload and initialization order.
+Pass: user options are honored; unsupported dependencies/configurations get
+useful diagnostics; no silent resets to product defaults or personal-file
+mutation during setup. A clean init is a diagnostic baseline, not the only
+supported product configuration.
+
+* Plain Jetpacs versus Glasspane performance
+
+** NEXT [#A] PERF-GP-01 — Capture an unchanged baseline before A2 conversion
+Measure these configurations with the same APK, engine, Org version, copied
+vault, date, window size, theme/runtime setting, transport, and index state:
+
+| Variant | Purpose |
+|----------+---------|
+| A: Jetpacs Files; Glasspane not registered | Core document baseline |
+| B: Jetpacs Files; Glasspane registered but idle | Applet registration, hooks, indexing, and memory overhead |
+| C: Glasspane entry points opening the same documents | Navigation/presentation overhead for equivalent document tasks |
+| D: Glasspane agenda and filters, before/after A2 | Incremental-update benefit inside the same applet |
+
+For C, record which reader/presenter actually opens the document. Shared
+readers may make A/C rendering equivalent; dashboard/agenda features add work
+and are not directly comparable to an empty core screen. Keep feature-rich
+screen measurements separate from identical-document comparisons.
+
+Primary comparison uses design runtime ON in every variant. A secondary
+ON/OFF experiment holds applet and workload fixed; do not confound runtime
+cost with Glasspane cost. Capture effective settings, including preserved
+old opt-outs, rather than relying on installation defaults.
+
+Use a small correctness fixture, then the Wikipedia 100/1,000/10,000 ladder
+and separate dense task fixtures. Include open, Back, fold, edit/save, link
+follow, TODO change, agenda area filter and mode selection. Record cold startup
+and initial indexing separately from warmed interactions. Alternate A/B order;
+collect at least five cold and thirty warm samples per selected comparison,
+report median/p95/worst, and retain raw samples and workload hashes.
+
+Measure end-to-end tap-to-visible-result, Emacs handler/build/serialization,
+frame count/type/bytes, receiver apply/materialize/admit/persist/listener,
+render/frame timing, peak and settled memory in both processes, GC, and
+correctness/scroll/draft retention. Tap-to-send alone omits device rendering.
+Use the existing devtools and JetpacsStages instrumentation described in
+[[file:PLAN-responsiveness.md][the responsiveness plan]]; profiling must be consistent across variants.
+
+Initial local evidence (2026-10-30): [[file:../../jetpacs-baselines/2026-10-30-tablet/REPORT.org][tablet baseline report and raw artifacts]].
+On the installed standalone debug build (Android 17, Emacs 31.0.50, Org
+9.8.3, design runtime ON), reset stock and registered/stock-control medians
+were 656/636 ms; Glasspane's Files reader was 725 ms; agenda Day/Week changes
+were 869 ms (1,101 ms p95). Each row has 30 warm measured actions. These are
+engine-dispatch-to-receiver-ACK times, not tap-to-visible latency.
+All 30 measured agenda changes sent full =surface.update= snapshots.
+Ordinary Glasspane registration replaces Files' Org adapter; the diagnostic
+B control explicitly restored the stock adapter. Reader trees still differ.
+A 1.1 MB Wikipedia file used the 256 KiB-limit read-only fallback, so it did
+not exercise full Glasspane rendering at that size. Cold starts, release
+builds, reversed order, complete applet workflows and the corpus ladder
+remain outstanding; keep PERF-GP-01 open.
+
+** TODO [#A] PERF-GP-02 — Complete Glasspane A2 with measured witnesses
+Source audit on 2026-10-30: =glasspane-areas--on-todo-filter=,
+=glasspane-agenda--on-area-filter=, and =glasspane-agenda--on-set-mode=
+all call =jetpacs-app-defer-refresh=. No production =jetpacs-ref=,
+=jetpacs-template=, =:data-builder=, or =jetpacs-app-defer-patch/sync=
+was found in the inspected Glasspane tree. This confirms migration work is
+outstanding; it does not establish the on-device cost without a trace.
+
+Implement one pilot after baseline capture. Audit the resulting screen shape,
+including chips, badges, panes, empty states, FAB actions, and pagination.
+Prefer one fixed-shape value change first. Introduce a pure data builder,
+bind displayed values, template homogeneous rows with stable domain keys,
+and synchronize changed rows through =jetpacs-app-defer-sync=.
+Use the EBP data model/conditional/template contracts and existing authoring
+APIs. EBP amendment 211 now supplies negotiated =surface.patch= through the
+shared shell: these refresh handlers can send identified section replacements.
+This saves transport bytes while retaining complete candidate construction.
+It does not complete the row-template/data migration below; use the shared
+EBP contracts rather than adding an applet-specific transport.
+See [[file:../../jetpacs-baselines/2026-10-30-section-updates/REPORT.org][section measurements and recovery checks]]: about 82% smaller reader
+continuation payloads and 27–35% smaller Glasspane agenda mode payloads.
+Request-to-ACK latency was mixed; no responsiveness gain is established.
+
+Require: correct =surface.data= rather than =surface.update= for the selected
+value-only action on a capable receiver; unchanged scroll, selection, and
+drafts; stable identity after sorting/insertion; correct multi-surface state;
+full-refresh fallback for unsupported features; snapshot recovery on reconnect.
+Retain refresh where the remaining authored structure actually changes.
+Verify both correctness and end-to-end improvement before expanding to the
+other A2 handlers. Preserve existing uncommitted Glasspane work.
+
+** TODO [#A] PERF-GP-03 — Make action references stable across unchanged builds
+The connected Glasspane determinism check on 2026-10-30 failed repeatability
+with zero builder failures and passing structural/negotiated gates. Two Week
+builds differed at 172 paths both with and without the new section IDs; the
+first 24 recorded differences were action =args/token= values. The existing
+=ebp-org-ref-tokens= remints and sweeps each token set on every render, via
+=jetpacs-org-tokenize= and =glasspane-agenda-tokenize=.
+
+Define domain-revision or equivalent lifecycle ownership for action references
+before optimizing individual agenda rows. Preserve stale-action rejection,
+source resolution, deletion handling and reconnect behavior. Repeated reads
+of unchanged state must produce equal canonical output without invalidating
+actions from the accepted surface. Add focused lifecycle tests and repeat the
+connected determinism check. This finding predates the section transport;
+see [[file:../../jetpacs-baselines/2026-10-30-section-updates/REPORT.org][the controlled comparison]].
+
+* Large-document support
+
+Investigation: [[file:../../jetpacs-baselines/2026-10-30-editor-limits/REPORT.org][source audit and isolated tablet measurements]].
+The 256 KiB Files setting is an outer policy cap, not the effective editor
+capacity: current synchronized documents are limited to 64 KiB of encoded
+text, and the plain editor is constrained by full-value event round trips.
+The initial audit found reading coupled to editor eligibility. These limits
+protect real work; do not raise them as a substitute for the tasks below.
+
+On the Pixel Tablet, isolated current-source end-insertion kernels took
+about 1.9/7.7/30.9/61.0 ms at nominal 64/256/1,024/2,048 KiB. Dense generated
+Org tokenization took about 32/127/503/1,002 ms. The 1.1 MB Wikipedia file
+needed only 4.6 ms to tokenize, demonstrating the importance of content
+shape. These are separate-process ART kernel measurements, not app UI
+latency, and do not qualify a new production size limit.
+
+** TODO [#A] LARGE-01 — Separate reader access from editing eligibility
+Provide bounded reader loading/section continuation without an editor session
+or an oversized editor seed. Re-evaluate limits when switching to text editing.
+Preserve Org identity, links, scroll, and unsaved live-buffer text. Verify the
+whole requested reading journey; a truncated generic fallback is not a pass.
+
+2026-10-30 first slice: large files reuse the existing reader and its ordinary
+Org folds, links and controls. The stock Org reader skips hidden retained
+variants and idle prewarming for large documents. Bounded source pagination
+and conflict-checked editing remain available through Edit as text. See
+[[file:LARGE-DOCUMENTS.org][the document workflow]]. Overlapping reader windows now provide explicit
+continuation past visible-content limits. Automatic scroll loading is now
+implemented through [[file:LIST-CONTINUATION-PROPOSAL.org][explicitly negotiated EBP edge actions]], with controls
+retained for older clients. [[file:SECTION-UPDATES.org][Identified section updates]] now avoid retransmitting
+unchanged chrome and background views. Semantic block editing and complete
+release qualification remain open. This does not complete LARGE-01.
+
+** TODO [#A] LARGE-02 — Make synchronized Save independent of full-text events
+The original Files on_save injected the entire text despite writing the
+live Emacs buffer, leaving Save subject to the event ceiling. Introduce
+an authorized document-scoped save path while preserving plain-editor on_save,
+pending-edit ordering, session/mtime checks, pre-write transforms and durable
+outcomes. Do not silently alter EBP value-injection semantics.
+
+2026-10-30 first slice: inline synchronized toolbars now use a metadata-only
+save action guarded by the active binding and disk stamp. Plain page editors
+retain on_save with bounded text. Legacy registered toolbar IDs still retain
+the previous on_save path; IME/reconnect/offline qualification remains open.
+
+** TODO [#A] LARGE-03 — Bound and reuse highlighting work
+Measure incremental or viewport-aware styling in the actual UI. Account for
+Emacs skipping fontify pushes above 65,536 characters, local tokenization,
+annotation remapping, and text layout. Preserve Unicode offsets and IME state.
+
+** TODO [#A] LARGE-04 — Reduce repeated editor scans and copies
+Evaluate revision-bound encoded-size/scalar-length metadata and reuse of
+validated splice offsets. Preserve stale-base validation, exact encoded-byte
+accounting, atomic refusals, and invalidation on seed/resync/remote changes.
+Measure remaining allocation costs before choosing a new text representation.
+
+** TODO [#A] LARGE-05 — Qualify staged limits and recovery
+Run [[file:TESTING-org.org][the PERF-04 size-boundary test matrix]] on release/profileable builds.
+Measure typing, paste, undo, save/reopen, reconnect/resync, process death and
+remote edits, with full file hashes. Raise policy only after complete paths
+pass. Larger-than-frame synchronization needs an explicit protocol design;
+Emacs narrowing does not bound today's whole-buffer sync document.
+
+* Applet developer experience
+
+** TODO [#A] DX-01 — Build and ship a small Org app from the public guide
+From a fresh developer setup, create an applet with an Org task query, keyed
+list, heading action, capture flow, and a data-only filter update. Register,
+inspect, reload, unregister, and reinstall it. Follow the current
+[[file:../jetpacs-applet-mcp/APPLET-GUIDE.md][applet guide]] and tooling rather than undocumented internal helpers.
+Pass: the guide is sufficient; errors identify source/action/schema context;
+reload leaves no duplicate handlers; disable removes owned surfaces; fallback
+works; the applet's tests witness state ownership and deterministic builders.
+This example is also a compact regression for the A2 authoring path.
+
+** TODO [#A] DX-02 — Qualify the four supported applets together
+Run each applet's core Org journeys individually and with all four installed.
+Edit the same fixture through multiple applets and verify source/view
+convergence, independent navigation, no cross-applet state leakage, and
+registration/unregistration behavior. Run the owning suites and static tools;
+then the same saved fixtures through the device UI.
+
+* Release gates
+
+** TODO [#A] REL-01 — Make release artifacts repeatable and gated
+Pin sibling repositories and toolchain inputs to exact revisions; record local
+changes in development results. Require signing and the agreed passing CI/
+device evidence before publishing. Assign release version/versionCode and
+record artifact hashes. Test the signed release build, fresh installation,
+upgrade from the supported predecessor, and recovery from interrupted setup.
+The current release workflow can emit unsigned artifacts and does not itself
+require the full test suite; sibling checkout uses moving default branches.
+
+** TODO [#A] REL-02 — Qualify promoted design runtime on real devices
+Test fresh defaults, upgrade with no preference, saved true, saved false,
+ON/OFF reconnect, failed preference writes, and cold cached-screen restoration.
+Exercise the four applets' app/dialog screens, keyboard, large fonts, TalkBack,
+and gesture alternatives. Keep notification/widget/tile capability boundaries.
+Use [[file:workspace/DESIGN-RUNTIME.md][the runtime guide]] and its existing semantic/device gates.
+
+** TODO [#A] REL-03 — Verify failure recovery and long-session behavior
+Use disposable fixtures for save failure, external edits, transport loss,
+engine/Companion process death, duplicate delivery, interrupted Babel, and
+backup/restore. Every run checks actual Org contents and expected effects.
+Scale repeated mixed workflows to multi-hour sessions while measuring memory,
+responsiveness, queue recovery, and indexing. Record seeds and smallest failing
+sequences. No known data loss, unintended execution, or silent-save failure
+may remain for release; see [[file:TESTING-org.org][the Org backlog]] for individual cases.
+
+** TODO [#A] REL-04 — Publish the tested support envelope
+Record OS/device/engine/configuration coverage and workload sizes. Set latency
+and memory budgets from the measured baseline before declaring performance
+passes. Complete a small external beta that proves onboarding and daily Org
+work without developer assistance. Document limitations and recovery steps.
+Keep evidence tied to exact release artifacts; passing an earlier build does
+not qualify a changed candidate.

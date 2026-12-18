@@ -174,6 +174,8 @@ types a `bind' may never name.")
     ("notification.priority" . ("min" "low" "default" "high" "max"))
     ("diagnostic.severity" . ("error" "warning" "info" "hint"))
     ("toolbar.placement" . ("cursor" "line-start" "block"))
+    ("toolbar.bar" . ("top" "bottom"))
+    ("toolbar.context" . ("heading" "list" "outline" "table" "selection"))
     ("button.size" . ("xsmall" "small" "medium" "large" "xlarge"))
     ("button.shape" . ("round" "square"))
     ("icon_button.variant" . ("filled" "tonal" "outlined"))
@@ -466,7 +468,7 @@ types a `bind' may never name.")
   "Contract-projected wire field names and their declared value types.")
 
 (defconst jetpacs-action-hook-keys
-  '("on_tap" "on_change" "on_submit" "on_save" "on_enter" "on_pick" "on_reorder" "on_refresh" "on_back" "on_sheet_change" "on_expand_change" "on_long_tap" "on_add_row" "on_add_col" "on_day_tap" "on_month_change" "on_point_tap" "on_trigger" "on_search" "on_action" "header_action")
+  '("on_tap" "on_change" "on_submit" "on_save" "on_enter" "on_pick" "on_reorder" "on_refresh" "on_back" "on_sheet_change" "on_expand_change" "on_long_tap" "on_add_row" "on_add_col" "on_day_tap" "on_month_change" "on_point_tap" "on_trigger" "on_search" "on_action" "header_action" "on_start_reached" "on_end_reached")
   "Contract-projected Node members which accept an ActionDescriptor.")
 
 (defconst jetpacs-action-descriptor-fields
@@ -518,7 +520,7 @@ Each row is (KIND :required (MEMBER...) :optional (MEMBER...)).")
   "Feature required by the ActionDescriptor `open_surface' member.")
 
 (defconst jetpacs-toolbar-contract
-  '(:ops ("snippet" "on_tap" "menu" "command" "line") :line_ops ("promote" "demote" "move-up" "move-down") :placements ("cursor" "line-start" "block") :snippet_placeholders ("${selection}" "${cursor}" "${input:Prompt}" "${date}" "${time}"))
+  '(:ops ("snippet" "on_tap" "menu" "command" "line") :line_ops ("promote" "demote" "move-up" "move-down" "heading" "todo" "heading-1" "heading-2" "heading-3" "heading-4" "heading-5" "heading-6" "todo-1" "todo-2" "todo-3" "todo-4" "todo-5" "todo-6") :placements ("cursor" "line-start" "block") :bars ("top" "bottom") :contexts ("heading" "list" "outline" "table" "selection") :snippet_placeholders ("${selection}" "${cursor}" "${input:Prompt}" "${date}" "${time}"))
   "Contract-projected Editor toolbar operation and placeholder vocabulary.")
 
 (defconst jetpacs-text-input-contract
@@ -541,7 +543,7 @@ Each row is (KIND :required (MEMBER...) :optional (MEMBER...)).")
     ("flow_row" ("children") ("align" "arrange" "run_spacing" "spacing"))
     ("box" ("children") ("alignment" "on_long_tap" "on_tap"))
     ("surface" ("children") ("color" "elevation" "shadow_elevation" "shape"))
-    ("lazy_column" ("children") ("content_padding" "spacing"))
+    ("lazy_column" ("children") ("content_padding" "on_end_reached" "on_start_reached" "spacing"))
     ("variant_host" ("id" "value" "variants") ())
     ("spacer" () ())
     ("divider" () ("color" "thickness"))

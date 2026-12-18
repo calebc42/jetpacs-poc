@@ -40,6 +40,7 @@
 (require 'jetpacs-editor-org)
 (require 'jetpacs-org-habits)
 (require 'jetpacs-org-reminders)
+(require 'jetpacs-org-forms)
 (require 'jetpacs-org-capture)
 (require 'jetpacs-org-clock)
 (require 'jetpacs-org-table)

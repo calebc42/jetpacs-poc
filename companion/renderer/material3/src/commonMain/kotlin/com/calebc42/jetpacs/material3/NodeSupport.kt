@@ -59,13 +59,14 @@ object NodeSupport {
         nodeTypes = setOf(
             "rich_text", "icon", "badge", "image", "section_header",
             "empty_state", "progress", "date_stamp", "tooltip", "surface",
+            "flow_row", "card", "collapsible", "button_group", "tabs", "tab_selector",
             "editor", "icon_button", "chip", "menu",
             "checkbox", "switch", "enum_list", "slider", "date_button",
             "time_button", "navigation_rail",
             "search_bar", "dropdown", "segmented_button",
         ) + JETPACS_MATERIAL3_TARGET_NODE_TYPES.getValue("dialog"),
         builtins = setOf("dialog.submit", "dialog.dismiss"),
-        features = imageFeatures + editorFeatures,
+        features = imageFeatures + editorFeatures + "menu.submenu",
         extensions = setOf(JETPACS_MATERIAL3_EXTENSION),
     )
 

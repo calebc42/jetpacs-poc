@@ -7,9 +7,16 @@
 package com.calebc42.jetpacs.material3
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
+import androidx.compose.material.icons.automirrored.outlined.FormatIndentIncrease
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.ShortText
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -20,6 +27,16 @@ import java.util.concurrent.ConcurrentHashMap
 
 object IconMap {
     private val cache = ConcurrentHashMap<String, ImageVector>()
+    private val userIcons = mutableStateOf<Map<String, ImageVector>>(emptyMap())
+
+    /**
+     * Install the user's own SVG [icons] (keyed by normalized `snake_case`
+     * slug). Snapshot-backed so open Compose trees re-render immediately when
+     * an icon is added, renamed, or removed.
+     */
+    fun installUserIcons(icons: Map<String, ImageVector>) {
+        userIcons.value = icons
+    }
 
     init {
         // Pre-populate common icons: skips reflection for the standard set.
@@ -45,6 +62,10 @@ object IconMap {
         cache["done"] = Icons.Outlined.Done
         cache["keyboard_arrow_down"] = Icons.Outlined.KeyboardArrowDown
         cache["keyboard_arrow_up"] = Icons.Outlined.KeyboardArrowUp
+        cache["expand_less"] = Icons.Outlined.ExpandLess
+        cache["expand_more"] = Icons.Outlined.ExpandMore
+        cache["unfold_less"] = Icons.Outlined.UnfoldLess
+        cache["unfold_more"] = Icons.Outlined.UnfoldMore
         cache["chevron_left"] = Icons.Outlined.ChevronLeft
         cache["chevron_right"] = Icons.Outlined.ChevronRight
         cache["view_list"] = Icons.Outlined.ViewList
@@ -70,23 +91,48 @@ object IconMap {
         cache["image"] = Icons.Outlined.Image
         cache["access_time"] = Icons.Outlined.AccessTime
         cache["keyboard"] = Icons.Outlined.Keyboard
+        cache["keyboard_hide"] = Icons.Outlined.KeyboardHide
+        cache["bolt"] = Icons.Outlined.Bolt
         cache["format_bold"] = Icons.Outlined.FormatBold
         cache["format_italic"] = Icons.Outlined.FormatItalic
-        cache["format_list_bulleted"] = Icons.Outlined.FormatListBulleted
+        cache["format_underlined"] = Icons.Outlined.FormatUnderlined
+        cache["format_strikethrough"] = Icons.Outlined.FormatStrikethrough
+        cache["format_quote"] = Icons.Outlined.FormatQuote
+        cache["format_list_bulleted"] = Icons.AutoMirrored.Outlined.FormatListBulleted
         cache["format_list_numbered"] = Icons.Outlined.FormatListNumbered
         cache["title"] = Icons.Outlined.Title
         cache["link"] = Icons.Outlined.Link
         cache["circle"] = Icons.Outlined.Circle
         cache["check_box"] = Icons.Outlined.CheckBox
         cache["check_box_outline_blank"] = Icons.Outlined.CheckBoxOutlineBlank
-        cache["format_indent_decrease"] = Icons.Outlined.FormatIndentDecrease
-        cache["format_indent_increase"] = Icons.Outlined.FormatIndentIncrease
+        cache["format_indent_decrease"] = Icons.AutoMirrored.Outlined.FormatIndentDecrease
+        cache["format_indent_increase"] = Icons.AutoMirrored.Outlined.FormatIndentIncrease
+        cache["table_chart"] = Icons.Outlined.TableChart
+        cache["percent"] = Icons.Outlined.Percent
+        cache["data_object"] = Icons.Outlined.DataObject
+        cache["data_array"] = Icons.Outlined.DataArray
+        cache["subscript"] = Icons.Outlined.Subscript
+        cache["superscript"] = Icons.Outlined.Superscript
+        cache["horizontal_rule"] = Icons.Outlined.HorizontalRule
+        cache["sticky_note_2"] = Icons.AutoMirrored.Outlined.StickyNote2
+        cache["notes"] = Icons.AutoMirrored.Outlined.Notes
+        cache["short_text"] = Icons.AutoMirrored.Outlined.ShortText
+        cache["library_books"] = Icons.Outlined.LibraryBooks
+        cache["attachment"] = Icons.Outlined.Attachment
+        cache["calendar_today"] = Icons.Outlined.CalendarToday
+        cache["post_add"] = Icons.Outlined.PostAdd
+        cache["check_circle"] = Icons.Outlined.CheckCircle
+        cache["event_busy"] = Icons.Outlined.EventBusy
+        cache["drive_file_move"] = Icons.Outlined.DriveFileMove
+        cache["lock"] = Icons.Outlined.Lock
         cache["undo"] = Icons.AutoMirrored.Outlined.Undo
         cache["redo"] = Icons.AutoMirrored.Outlined.Redo
         cache["swap_vert"] = Icons.Outlined.SwapVert
         cache["drag_handle"] = Icons.Outlined.DragHandle
         cache["timer"] = Icons.Outlined.Timer
         cache["star"] = Icons.Outlined.StarOutline
+        cache["favorite"] = Icons.Outlined.FavoriteBorder
+        cache["bookmark"] = Icons.Outlined.BookmarkBorder
         cache["tune"] = Icons.Outlined.Tune
         cache["help_outline"] = Icons.Outlined.HelpOutline
         // Orgzly's new-note glyphs (Orgzly Revived's cic_new_above, _under,
@@ -118,7 +164,13 @@ object IconMap {
         return builder.build()
     }
 
-    fun get(name: String): ImageVector = cache[name] ?: run {
+    fun get(name: String): ImageVector {
+        val custom = userIcons.value
+        custom[name]?.let { return it }
+        if (name.endsWith("_filled")) {
+            custom[name.removeSuffix("_filled")]?.let { return it }
+        }
+        return cache[name] ?: run {
         // A `_filled` suffix asks for the Filled vector of the base name —
         // the checked-state glyph swap (Outlined at rest, Filled while
         // checked) that every wire name resolved Outlined-first could not
@@ -146,6 +198,7 @@ object IconMap {
         // for the process lifetime.
         if (resolved != null) { cache[name] = resolved; resolved }
         else Icons.Outlined.HelpOutline // SPEC 17.2: harmless placeholder
+        }
     }
 
     private fun resolve(className: String, methodName: String, receiver: Any): ImageVector? =

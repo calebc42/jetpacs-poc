@@ -56,6 +56,8 @@ object Notifications {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .also { if (!body.isNullOrEmpty()) it.setContentText(body) }
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
             .build()
@@ -91,6 +93,8 @@ object Notifications {
             .setContentTitle(prompt.title)
             .setContentText(prompt.text)
             .setContentIntent(openEmacs)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_STATUS)
@@ -188,11 +192,15 @@ object Notifications {
             sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)
                 ?.let(style::addLine)
         }
+        val latestWhenMs = children.maxOfOrNull { it.notification.`when` }
+            ?.takeIf { it > 0L } ?: System.currentTimeMillis()
         val summary = Notification.Builder(ctx, ensureReminderChannel(ctx, owner))
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(appletLabel(owner))
             .setContentText(reminderSummaryText(children.size))
             .setStyle(style)
+            .setWhen(latestWhenMs)
+            .setShowWhen(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .setGroup(key)
             .setGroupSummary(true)
@@ -310,6 +318,17 @@ object Notifications {
                 JsonArray(emptyList()))
     }
 
+    /**
+     * Normalize a notification creation timestamp to a positive epoch-millis
+     * value. Platform `Notification.Builder` defaults `EXTRA_SHOW_WHEN` to
+     * `false` for apps targeting Android N+, so every user-facing notification
+     * must opt into `setShowWhen(true)` alongside its creation timestamp.
+     */
+    internal fun notificationWhenMs(
+        createdAtMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long = if (createdAtMs > 0L) createdAtMs else nowMs.coerceAtLeast(1L)
+
     /** SPEC 18.6: present a reminder with a tap route into the Section 14
      * pipeline via ReminderTapReceiver (works whether or not a session is up). */
     fun postReminder(
@@ -318,6 +337,7 @@ object Notifications {
         rid: String,
         atMs: Long,
         reminder: JsonObject,
+        createdAtMs: Long = System.currentTimeMillis(),
     ) {
         val channel = ensureReminderChannel(ctx, owner)
         val contentIntent = reminder.objOrNull("on_tap")?.let { descriptor ->
@@ -331,13 +351,21 @@ object Notifications {
                 hasInput = false,
             )
         }
+        val whenMs = notificationWhenMs(createdAtMs)
+        val bodyText = reminder.stringOr("body").takeIf(String::isNotEmpty)
         val builder = Notification.Builder(ctx, channel)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(reminder.requiredString("title"))
             .setGroup(reminderGroupKey(owner))
-            .also {
-                reminder.stringOr("body").takeIf(String::isNotEmpty)
-                    ?.let(it::setContentText)
+            .setWhen(whenMs)
+            .setShowWhen(true)
+            .also { b ->
+                if (bodyText != null) {
+                    b.setContentText(bodyText)
+                    if (needsBigTextStyle(bodyText)) {
+                        b.setStyle(Notification.BigTextStyle().bigText(bodyText))
+                    }
+                }
             }
             .also { contentIntent?.let(it::setContentIntent) }
             .setCategory(Notification.CATEGORY_REMINDER)
@@ -459,17 +487,26 @@ object Notifications {
         return id
     }
 
-    /** SPEC 18.5: present a notification:* surface with its meta (channel/
-     * ongoing/category/priority/chronometer) and ordered actions (label/icon/
-     * on_tap, optional inline reply via `input`, safe-admission `dismiss`). */
-    fun postSurface(ctx: Context, surface: String, spec: JsonObject) {
-        val meta = spec.objOrNull("meta") ?: JsonObject(emptyMap())
-        val priority = meta.stringOr("priority", "default")
-        val channelId = channelFor(ctx, meta.stringOr("channel"), priority)
-        val id = surface.hashCode()
+    internal data class SurfaceNotificationContent(
+        val title: String,
+        val summaryText: String?,
+        val bigText: String?,
+    )
 
-        // SPEC 13.4/18.5: a notification surface is {body: Node, meta?} — the
-        // renderable content lives under `body`, not a top-level `children`.
+    internal fun needsBigTextStyle(text: String): Boolean =
+        '\n' in text || text.length > 48
+
+    /**
+     * Extract collapsed and expanded text from a SPEC 13.4/18.5 `notification:*`
+     * surface document `{body: Node, meta?}`. Preserves single-line joined
+     * `summaryText` for collapsed compatibility while producing multi-line
+     * `bigText` whenever multiple text leaves, embedded newlines, or long body
+     * copy are present.
+     */
+    internal fun extractSurfaceContent(
+        surface: String,
+        spec: JsonObject,
+    ): SurfaceNotificationContent {
         var title: String? = null
         val lines = mutableListOf<String>()
         val visit: (JsonObject) -> Unit = { node ->
@@ -480,18 +517,41 @@ object Notifications {
             }
         }
         spec.objOrNull("body")?.let { body ->
-            // The body node itself may be a text leaf or a container.
             if (body.stringOr("t") in setOf("row", "column", "box"))
                 forEachLeaf(body.arrOrNull("children"), visit)
             else visit(body)
         }
+        val resolvedTitle = title ?: surface.substringAfter(':')
+        val summary = lines.joinToString("  ").takeIf(String::isNotEmpty)
+        val expanded = lines.joinToString("\n").takeIf(String::isNotEmpty)
+        val useBigText = expanded != null && (lines.size > 1 || needsBigTextStyle(expanded))
+        return SurfaceNotificationContent(
+            title = resolvedTitle,
+            summaryText = summary,
+            bigText = if (useBigText) expanded else null,
+        )
+    }
+
+    /** SPEC 18.5: present a notification:* surface with its meta (channel/
+     * ongoing/category/priority/chronometer) and ordered actions (label/icon/
+     * on_tap, optional inline reply via `input`, safe-admission `dismiss`). */
+    fun postSurface(ctx: Context, surface: String, spec: JsonObject) {
+        val meta = spec.objOrNull("meta") ?: JsonObject(emptyMap())
+        val priority = meta.stringOr("priority", "default")
+        val channelId = channelFor(ctx, meta.stringOr("channel"), priority)
+        val id = surface.hashCode()
+        val content = extractSurfaceContent(surface, spec)
+
         val b = Notification.Builder(ctx, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title ?: surface.substringAfter(':'))
+            .setContentTitle(content.title)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setOngoing(meta.boolOr("ongoing"))
             .setAutoCancel(!meta.boolOr("ongoing"))
             .setOnlyAlertOnce(true)
-        if (lines.isNotEmpty()) b.setContentText(lines.joinToString("  "))
+        if (content.summaryText != null) b.setContentText(content.summaryText)
+        if (content.bigText != null) b.setStyle(Notification.BigTextStyle().bigText(content.bigText))
         meta.stringOr("category").takeIf { it.isNotEmpty() }?.let { b.setCategory(it) }
         meta.objOrNull("chronometer")?.let { chrono ->
             // C6: `base_ms` is validated integral BY VALUE (SpecValidator floors an
@@ -546,14 +606,20 @@ object Notifications {
     /** Best-effort action icon name -> a platform drawable (cosmetic; Android
      * rarely draws action icons in the shade). */
     internal fun notifIconRes(name: String): Int = when (name) {
-        "close", "cancel", "dismiss" -> android.R.drawable.ic_menu_close_clear_cancel
+        "close", "cancel", "dismiss", "stop" -> android.R.drawable.ic_menu_close_clear_cancel
         "delete", "trash" -> android.R.drawable.ic_menu_delete
         "edit" -> android.R.drawable.ic_menu_edit
         "send", "reply" -> android.R.drawable.ic_menu_send
         "add" -> android.R.drawable.ic_menu_add
         "share" -> android.R.drawable.ic_menu_share
         "save", "done", "check" -> android.R.drawable.ic_menu_save
-        "snooze", "alarm", "timer" -> android.R.drawable.ic_popup_reminder
+        "snooze", "alarm", "timer", "schedule" -> android.R.drawable.ic_popup_reminder
+        "star", "favorite", "bookmark" -> android.R.drawable.btn_star_big_on
+        "refresh", "sync" -> android.R.drawable.ic_popup_sync
+        "info", "help" -> android.R.drawable.ic_menu_info_details
+        "search" -> android.R.drawable.ic_menu_search
+        "view", "open", "open_in_new", "visibility" -> android.R.drawable.ic_menu_view
+        "pause" -> android.R.drawable.ic_media_pause
         else -> android.R.drawable.ic_media_play
     }
 

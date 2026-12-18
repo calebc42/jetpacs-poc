@@ -7,6 +7,10 @@ import com.calebc42.ebp.renderer.compose.ComposeNodeExtension
 import com.calebc42.ebp.renderer.compose.ComposeRendererConfiguration
 import com.calebc42.ebp.renderer.compose.CoreComposeContribution
 import com.calebc42.ebp.renderer.model.RendererContribution
+import com.calebc42.ebp.renderer.model.RendererMemberSupport
+import com.calebc42.ebp.wire.APP_SURFACE_MEMBERS
+import com.calebc42.ebp.wire.UNIVERSAL_NODE_ATTRIBUTES
+import com.calebc42.ebp.wire.SEMANTICS_SCHEMA
 import com.calebc42.ebp.renderer.model.RendererProfile
 import com.calebc42.ebp.renderer.model.RendererRegistry
 import com.calebc42.ebp.wire.EBP_NODE_VOCABULARY
@@ -141,7 +145,7 @@ open class CompanionRenderer(private val targets: PlatformRendererTargets) {
             add(JetpacsComponentsContribution.id)
             if (designRuntimeEnabled) add(JetpacsDesignContribution.id)
         }
-        val appProfile = registry.profile(*appContributions.toTypedArray()).executable()
+        val legacyAppProfile = registry.profile(*appContributions.toTypedArray()).executable()
         // A dialog an app presents wears the app's design language: with
         // the runtime installed, the dialog target admits the design nodes.
         val dialogProfile = if (designRuntimeEnabled) {
@@ -185,6 +189,19 @@ open class CompanionRenderer(private val targets: PlatformRendererTargets) {
                 emptyMap()
             },
         )
+        // SPEC 17.3 edge actions require positive member knowledge. Make the
+        // app renderer's existing whole-schema claim explicit using its actual
+        // installed vocabulary, including enabled extension rows. Restricted
+        // widget/notification profiles retain their own declarations.
+        val appProfile = legacyAppProfile.copy(features = legacyAppProfile.features + "surface.patch", memberSupport = RendererMemberSupport(
+            universal = UNIVERSAL_NODE_ATTRIBUTES,
+            nodes = legacyAppProfile.nodeTypes.associateWith { type ->
+                val row = vocabulary.schema.getValue(type)
+                row.required + row.optional
+            },
+            semantics = SEMANTICS_SCHEMA.required + SEMANTICS_SCHEMA.optional,
+            surface = APP_SURFACE_MEMBERS,
+        ))
         // SPEC 10.2: only the targets this platform has are advertised.
         val profiles = buildJsonObject {
             put("app", appProfile.toJson())
@@ -253,6 +270,6 @@ open class CompanionRenderer(private val targets: PlatformRendererTargets) {
     val TILE_FEATURES: Set<String> get() = tileProfile?.features.orEmpty()
 
     /** Target profiles advertised in the authenticated EBP welcome. */
-    fun surfaceProfiles(designRuntimeEnabled: Boolean = false): JsonObject =
+    fun surfaceProfiles(designRuntimeEnabled: Boolean = DesignRuntime.DEFAULT_ENABLED): JsonObject =
         installation(designRuntimeEnabled).surfaceProfiles
 }

@@ -166,26 +166,35 @@ class JetpacsAnnotationOutputTransformation(
 ) : OutputTransformation {
     override fun TextFieldBuffer.transformOutput() {
         val source = asCharSequence().toString()
+        emitStyles(source) { start, end, style -> addStyle(style, start, end) }
+    }
+
+    internal fun emitStyles(
+        source: String,
+        emit: (start: Int, end: Int, style: SpanStyle) -> Unit,
+    ) {
         val authoritative = currentFontifyRuns(fontify, source)
         if (authoritative != null) {
             authoritative.forEach { run ->
                 overrides.style(run.role, run.level, colors)?.let { style ->
                     val start = run.start.coerceIn(0, source.length)
                     val end = run.end.coerceIn(start, source.length)
-                    if (end > start) addStyle(style, start, end)
+                    if (end > start) emit(start, end, style)
                 }
             }
         } else if (language.isNotEmpty()) {
-            addLocalSyntaxStyles(source, language, colors)
+            projectSyntaxSpans(language, source).forEach { span ->
+                emit(span.start, span.end, jetpacsLocalSyntaxSpanStyle(span, colors))
+            }
         }
         currentDiagnostics(diagnostics, source)?.forEach { diagnostic ->
             val start = diagnostic.start.coerceIn(0, source.length)
             val end = diagnostic.end.coerceIn(start, source.length)
             if (end > start) {
-                addStyle(
-                    jetpacsDiagnosticStyle(diagnostic.severity, diagnosticColors),
+                emit(
                     start,
                     end,
+                    jetpacsDiagnosticStyle(diagnostic.severity, diagnosticColors),
                 )
             }
         }
@@ -225,6 +234,15 @@ class JetpacsSyntaxOutputTransformation(
 ) : OutputTransformation {
     override fun TextFieldBuffer.transformOutput() {
         addLocalSyntaxStyles(asCharSequence().toString(), language, colors)
+    }
+
+    internal fun emitStyles(
+        source: String,
+        emit: (start: Int, end: Int, style: SpanStyle) -> Unit,
+    ) {
+        projectSyntaxSpans(language, source).forEach { span ->
+            emit(span.start, span.end, jetpacsLocalSyntaxSpanStyle(span, colors))
+        }
     }
 }
 

@@ -221,6 +221,26 @@ keeps every slot, and emits the file-properties button itself."
                          '(org))))
       (glasspane-detail-unregister))))
 
+(ert-deftest jetpacs-editor-toolbar-for-is-the-files-toolbar ()
+  "The public resolver returns the Org adapter's composed toolbar for an
+Org path and nil elsewhere, omitting synchronized-only command items
+unless the caller's context carries a `:document'."
+  (let ((jetpacs-editor--adapters nil)
+        (jetpacs-files-editor-context nil))
+    (jetpacs-editor-register 'org :predicate #'ebp-org-path-p
+                             :toolbar #'jetpacs-editor-org--toolbar)
+    (let ((plain (format "%S" (jetpacs-editor-toolbar-for "/tmp/notes.org"))))
+      (should (equal (jetpacs-editor-toolbar-for "/tmp/notes.org")
+                     (jetpacs-editor--files-toolbar "/tmp/notes.org")))
+      (should (string-search "Footnote" plain))
+      (should (string-search "Cite" plain))
+      (should-not (string-search "org-refile" plain)))
+    (let ((jetpacs-files-editor-context '(:document "doc-1")))
+      (should (string-search
+               "org-refile"
+               (format "%S" (jetpacs-editor-toolbar-for "/tmp/notes.org")))))
+    (should-not (jetpacs-editor-toolbar-for "/tmp/notes.txt"))))
+
 (ert-deftest jetpacs-editor-org-srs-durability-is-inside-engine-form ()
   "Rate, postpone, suspend, and undo treat a policy failure as rejection."
   (require 'glasspane-srs)

@@ -45,20 +45,11 @@
   (and (plist-get jetpacs-files-editor-context :document) t))
 
 (defun jetpacs-editor-org--format-items ()
-  "Additional Orgro formatting and insertion toolbar items."
+  "Additional Orgro formatting and insertion toolbar items across top/bottom bars."
   (list
-   (jetpacs-toolbar-item :icon "format_underlined" :label "U"
-                         :snippet "_${selection}_")
-   (jetpacs-toolbar-item :icon "code" :label "="
-                         :snippet "=${selection}=")
-   (jetpacs-toolbar-item :icon "subscript" :label "x₂"
-                         :snippet "_{${selection}}")
-   (jetpacs-toolbar-item :icon "superscript" :label "x²"
-                         :snippet "^{${selection}}")
-   (jetpacs-toolbar-item :icon "horizontal_rule" :label "Rule"
-                         :snippet "-----" :placement "block")
+   ;; Top rail: block-level structures.
    (jetpacs-toolbar-item
-    :icon "format_quote" :label "Block"
+    :icon "format_quote" :label "Block" :bar "top"
     :menu
     (mapcar
      (lambda (kind)
@@ -68,14 +59,25 @@
                          (downcase kind) (downcase kind))
         :placement "block"))
      '("Quote" "Example" "Verse" "Center" "Comment")))
-   (jetpacs-toolbar-item :icon "format_list_bulleted" :label "Table"
+   (jetpacs-toolbar-item :icon "table_chart" :label "Table" :bar "top"
                          :snippet "| ${cursor} |  |\n|---+---|\n|   |  |"
                          :placement "block")
-   (jetpacs-toolbar-item :icon "format_quote" :label "Footnote"
+   (jetpacs-toolbar-item :icon "horizontal_rule" :label "Rule" :bar "top"
+                         :snippet "-----" :placement "block")
+   ;; Bottom rail (above the keyboard): inline emphasis and references.
+   (jetpacs-toolbar-item :icon "format_underlined" :bar "bottom"
+                         :snippet "_${selection}_")
+   (jetpacs-toolbar-item :icon "short_text" :label "=" :bar "bottom"
+                         :snippet "=${selection}=")
+   (jetpacs-toolbar-item :icon "subscript" :bar "bottom"
+                         :snippet "_{${selection}}")
+   (jetpacs-toolbar-item :icon "superscript" :bar "bottom"
+                         :snippet "^{${selection}}")
+   (jetpacs-toolbar-item :icon "sticky_note_2" :label "Footnote" :bar "bottom"
                          :snippet "[fn:${input:Name}]")
-   (jetpacs-toolbar-item :icon "library_books" :label "Cite"
+   (jetpacs-toolbar-item :icon "library_books" :label "Cite" :bar "bottom"
                          :snippet "[cite:@${input:Key}]")
-   (jetpacs-toolbar-item :icon "attachment" :label "Attach"
+   (jetpacs-toolbar-item :icon "attachment" :label "Attach" :bar "bottom"
                          :snippet "[[attachment:${input:File}]]")))
 
 (defun jetpacs-editor-org--command-items ()
@@ -83,20 +85,25 @@
   (when (jetpacs-editor-org--synced-p)
     (list
      (jetpacs-toolbar-item
-      :icon "more_vert" :label "Org"
+      :icon "bolt" :label "Org" :bar "top"
       :menu
       (list
        (jetpacs-toolbar-item :label "Insert heading" :icon "post_add"
                              :command "org-insert-heading-respect-content")
        (jetpacs-toolbar-item :label "Cycle TODO" :icon "check_circle"
+                             :context "heading"
                              :command "org-todo")
        (jetpacs-toolbar-item :label "Schedule" :icon "schedule"
+                             :context "heading"
                              :command "org-schedule")
        (jetpacs-toolbar-item :label "Deadline" :icon "event_busy"
+                             :context "heading"
                              :command "org-deadline")
        (jetpacs-toolbar-item :label "Refile" :icon "drive_file_move"
+                             :context "heading"
                              :command "org-refile")
        (jetpacs-toolbar-item :label "Encrypt section" :icon "lock"
+                             :context "heading"
                              :command
                              "jetpacs-editor-org-encrypt-entry"))))))
 
@@ -132,17 +139,21 @@ subtree and records its Emacs-owned splice identity for the save gate."
           (cl-remf context :editor-id)
           (cl-remf context :buffer)
           (let ((jetpacs-files-editor-context context))
-            (jetpacs-editor
-             (jetpacs-claim-node-id (jetpacs-wire-id "orgnedit" identity))
-             :value value
-             :syntax "org"
-             :toolbar (jetpacs-editor-org--toolbar path)
-             :on-save
-             (jetpacs-action
-              "jetpacs.editor.org.save-narrowed"
-              :args (list :path path
-                          :mtime (plist-get
-                                  jetpacs-files-editor-context :mtime))))))))))
+            (jetpacs-column
+             (jetpacs-with-attrs
+              (jetpacs-editor
+               (jetpacs-claim-node-id (jetpacs-wire-id "orgnedit" identity))
+               :value value
+               :syntax "org"
+               :toolbar (jetpacs-editor-org--toolbar path)
+               :on-save
+               (jetpacs-action
+                "jetpacs.editor.org.save-narrowed"
+                :args (list :path path
+                            :mtime (plist-get
+                                    jetpacs-files-editor-context :mtime))))
+              :weight 1)
+             :fill t)))))))
 
 (defun jetpacs-editor-org--setup (path)
   "Prepare PATH's live Org buffer for encrypted-entry save safety."
@@ -220,7 +231,9 @@ write restores the buffer byte-for-byte and then signals."
               (set-visited-file-modtime)
               (setq jetpacs-files--edit
                     (plist-put
-                     (plist-put (copy-sequence record) :seed full)
+                     (plist-put
+                      (plist-put (copy-sequence record) :seed full)
+                      :disk-seed full)
                      :mtime (jetpacs-files--mtime-stamp true)))
               (jetpacs-reader-state-set
                path :org-narrow-edit-beg (point-min))

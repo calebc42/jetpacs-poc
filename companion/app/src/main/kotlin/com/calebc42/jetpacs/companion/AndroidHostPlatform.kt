@@ -83,10 +83,26 @@ internal class AndroidHostPlatform(context: Context) : CompanionHostPlatform {
             }
 
         override val designRuntimeEnabled: Boolean
-            get() = ExperimentalElispDesignRuntime.isEnabled(app)
+            get() = ElispDesignRuntime.isEnabled(app)
 
         override fun persistDesignRuntimeEnabled(enabled: Boolean): Boolean =
-            ExperimentalElispDesignRuntime.persist(app, enabled)
+            ElispDesignRuntime.persist(app, enabled)
+
+        override var editorRichMode: Boolean
+            get() = app.getSharedPreferences("ebp", Context.MODE_PRIVATE)
+                .getBoolean("editor_rich_mode", true)
+            set(value) {
+                app.getSharedPreferences("ebp", Context.MODE_PRIVATE)
+                    .edit().putBoolean("editor_rich_mode", value).apply()
+            }
+
+        override var defaultAppSurface: String
+            get() = app.getSharedPreferences("ebp", Context.MODE_PRIVATE)
+                .getString("default_app_surface", "app:hub") ?: "app:hub"
+            set(value) {
+                app.getSharedPreferences("ebp", Context.MODE_PRIVATE)
+                    .edit().putString("default_app_surface", value).apply()
+            }
     }
 
     override val clipboard: HostClipboard = HostClipboard { label, text ->
@@ -205,8 +221,13 @@ internal class AndroidHostPlatform(context: Context) : CompanionHostPlatform {
 
         override fun triggerNotification(notify: JsonObject) = Notifications.postTrigger(app, notify)
 
-        override fun postReminder(owner: String, reminderId: String, atMs: Long, payload: JsonObject) =
-            Notifications.postReminder(app, owner, reminderId, atMs, payload)
+        override fun postReminder(
+            owner: String,
+            reminderId: String,
+            atMs: Long,
+            payload: JsonObject,
+            createdAtMs: Long,
+        ) = Notifications.postReminder(app, owner, reminderId, atMs, payload, createdAtMs)
 
         override fun reconnectNotification(show: Boolean) {
             if (show) Notifications.postReconnect(app) else Notifications.cancelReconnect(app)

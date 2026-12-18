@@ -71,6 +71,25 @@ The Apps surface consumes this to explain why it refused to render an app
 instead of letting its builders emit extension nodes into an incompatible
 receiver profile.")
 
+(defvar jetpacs-apps-default-app nil
+  "App ID launched by default at startup, or nil for the native Jetpacs hub.
+Managed from the Apps menu (`apps.default.set') and persisted by
+`jetpacs-app-store' in `apps.el'.")
+
+(defvar jetpacs-apps-persist-default-function nil
+  "Optional function `(APP-ID)' persisting `jetpacs-apps-default-app'.
+Installed by `jetpacs-app-store' so changing the default launch app in
+the Apps menu writes `apps.el' without coupling `jetpacs-apps' to it.")
+
+(defun jetpacs-apps--reset ()
+  "Clear transient and session-level app selection state for tests."
+  (setq jetpacs-apps--current nil
+        jetpacs-apps--current-route nil
+        jetpacs-apps--unavailable nil
+        jetpacs-apps-default-app nil))
+
+(add-hook 'jetpacs-reset-functions #'jetpacs-apps--reset)
+
 ;;;; App-surface refresh
 
 (defun jetpacs-app-defer-refresh (&optional params)
@@ -88,7 +107,12 @@ it must not escape a timer and rewrite an already-returned status."
                      (jetpacs-flow-surface))))
     (jetpacs-flow-continue
      (lambda ()
-       (ignore-errors (jetpacs-shell-push surface))))))
+       (ignore-errors
+         (let* ((resolved (jetpacs-shell--resolve-surface surface))
+                (top (caar (gethash resolved jetpacs-chrome--stacks)))
+                (jetpacs-chrome--target-refresh-view
+                 (and jetpacs-chrome-reuse-on-navigate top)))
+           (jetpacs-shell-push surface)))))))
 
 (defun jetpacs-app-defer-patch (ops &optional params)
   "Defer a `surface.data' patch of OPS to PARAMS' or the flow's app surface.
@@ -158,6 +182,8 @@ resolved value safe to MAP, and a function or circular cell is not."
         (jetpacs-check-identifier icon "destination :icon"))
       (when-let* ((sub (plist-get d :subtitle)))
         (jetpacs-require-string sub "destination :subtitle"))
+      (when-let* ((section (plist-get d :section)))
+        (jetpacs-require-string section "destination :section"))
       (when-let* ((surface (plist-get d :open-surface)))
         ;; Reuse the wire constructor as the single app-Surface validator.
         ;; It returns a node that is intentionally discarded here.
@@ -175,6 +201,10 @@ resolved value safe to MAP, and a function or circular cell is not."
                  (not (memq (plist-get d :bar) '(nil t))))
         (error "jetpacs-defapp: destination :bar must be t or nil, got %S"
                (plist-get d :bar)))
+      (when (and (plist-member d :drawer)
+                 (not (memq (plist-get d :drawer) '(nil t))))
+        (error "jetpacs-defapp: destination :drawer must be t or nil, got %S"
+               (plist-get d :drawer)))
       (when (member (plist-get d :key) keys)
         (error "jetpacs-defapp: duplicate destination key %S"
                (plist-get d :key)))
@@ -240,7 +270,7 @@ The value is a proper list of distinct, namespaced §4.4 identifiers."
 
 (cl-defun jetpacs-defapp (id &key label icon surfaces dock destinations
                              home-route fab
-                             chrome (dock-core t) drawer-core
+                             chrome (dock-core t) drawer-core drawer-flat
                              requires-extensions (order 100))
   "Register (or replace) app ID.
 LABEL and ICON draw its Apps-grid card; SURFACES is the list of surface
@@ -250,17 +280,22 @@ item plists in the chrome seam's shape, or a function of the surface.
 DESTINATIONS is the S1 route registry (CHROME-VOCABULARY v4, the
 build-within pole; poc-1's `:views' restored onto chrome screens): a
 list of plists
-  (:key :label :verb [:icon :subtitle :badge :bar :open-surface])
+  (:key :label :verb [:icon :subtitle :badge :bar :drawer :open-surface])
 — or
 a function of no arguments returning one — naming the screens the app
 offers the HOST.  A destination's optional BADGE is a string or a
 nullary function returning a string/nil; it is resolved when the bar
-is built.  Optional BAR is boolean and defaults to t; nil keeps the
-destination in the drawer/deep-link registry but excludes it from the
-persistent bar.  Each destination is opened via the global `app.open'
-with `:route KEY', which re-dispatches the destination's VERB on the
-app's own home surface — so the verb stays owner-scoped and no
-`:any-surface' declaration is ever needed for a host-side row.
+is built.  Optional BAR and DRAWER are booleans defaulting to t;
+`:bar nil' excludes a destination from the persistent bar while keeping
+it in the drawer/deep-link registry, and `:drawer nil' omits a bar-owned
+destination from the drawer to avoid duplicating navigation slots.
+Optional DRAWER-FLAT (boolean, default nil) emits the app's drawer
+destinations directly as top-level drawer rows rather than wrapping them
+inside a collapsible app dropdown.  Each destination is opened via the
+global `app.open' with `:route KEY', which re-dispatches the
+destination's VERB on the app's own home surface — so the verb stays
+owner-scoped and no `:any-surface' declaration is ever needed for a
+host-side row.
 
 HOME-ROUTE optionally names the destination represented by the app's home
 surface.  Jetpacs uses it only when a stale, missing, refusing, or signaling
@@ -303,6 +338,9 @@ Returns ID."
   (unless (memq dock-core '(nil t))
     (error "jetpacs-defapp: :dock-core must be t or nil, got %S"
            dock-core))
+  (unless (memq drawer-flat '(nil t))
+    (error "jetpacs-defapp: :drawer-flat must be t or nil, got %S"
+           drawer-flat))
   (jetpacs-apps--check-drawer-core drawer-core)
   (jetpacs-apps--check-required-extensions requires-extensions)
   (when (and (null dock-core) (not (eq chrome 'primary)))
@@ -321,7 +359,7 @@ Returns ID."
               :surfaces surfaces :dock dock
               :destinations destinations :home-route home-route :fab fab
               :chrome chrome :dock-core dock-core
-              :drawer-core drawer-core
+              :drawer-core drawer-core :drawer-flat drawer-flat
               :requires-extensions requires-extensions :order order))
   (setq jetpacs-apps--registry
         (sort jetpacs-apps--registry
@@ -383,7 +421,9 @@ provider that drops or malforms its declared home leaves the root unselected."
   (setf (alist-get id jetpacs-apps--registry nil 'remove #'equal) nil)
   (when (equal jetpacs-apps--current id)
     (setq jetpacs-apps--current nil
-          jetpacs-apps--current-route nil)))
+          jetpacs-apps--current-route nil))
+  (when (equal jetpacs-apps-default-app id)
+    (setq jetpacs-apps-default-app nil)))
 
 (defun jetpacs-apps-call-register (register file)
   "Call app REGISTER function attributing its claims to FILE, the entry file.
@@ -536,13 +576,14 @@ peers of the root; prefix drills retain their Back arrow.  Return
        (condition-case err
            (let ((root-id (or (car (last (jetpacs-chrome-stack surface)))
                               home-screen)))
-             (unless (equal id root-id)
-               (jetpacs-chrome-reset-screens surface t))
-             (jetpacs-chrome-push-screen
-              surface id
-              (if (equal id primary-screen)
-                  (lambda (_back) (funcall builder nil))
-                builder)))
+             (if (equal id root-id)
+                 (jetpacs-chrome-reset-screens surface)
+               (jetpacs-chrome-reset-screens surface t)
+               (jetpacs-chrome-push-screen
+                surface id
+                (if (equal id primary-screen)
+                    (lambda (_back) (funcall builder nil))
+                  builder))))
          (error (message "%s: %s destination push failed: %s"
                          app id (jetpacs-error-label err))))))
     'accepted))
@@ -850,47 +891,90 @@ the app owns the placement opinion, while Jetpacs knows only keys."
 
 (defun jetpacs-apps-drawer (surface)
   "THE `jetpacs-chrome-drawer-function': the composed host drawer.
-The head is the app-identity half — the Apps entry and one S1
-destination nest per registered app — followed by any core rows the
-current full-bar APP-PRIMARY app selected with `:drawer-core'.  The
-tail is the host's own rows (`jetpacs-apps-core-drawer-rows').  On the
-hub this composes exactly the drawer its root used to author by hand;
-on every other build-within root it is the SAME drawer, which is the
-point — the canonical navigation list no longer depends on which
-screen the user is standing on.  STANDALONE withdraws whole: the app
-authors its chrome, drawer included (CHROME-VOCABULARY v4)."
+On build-within and partial-primary apps, the Apps entry leads, followed
+by one S1 destination nest per registered app, relocated core rows, and
+the host tail (`jetpacs-apps-core-drawer-rows').  When the current app
+owns the full primary bar (`:chrome' `primary' with `:dock-core' nil),
+the app's destination rows lead first and a system footer gathers
+relocated core rows, Apps, and the host tail beneath a divider.
+STANDALONE withdraws whole: the app authors its chrome, drawer included
+\(CHROME-VOCABULARY v4)."
   (unless (eq (jetpacs-apps--surface-chrome surface) 'standalone)
-    (apply #'jetpacs-lazy-column
-           (append
-            (list (jetpacs-apps-drawer-row))
-            (jetpacs-apps-destination-rows)
-            (jetpacs-apps--relocated-core-rows surface)
+    (let* ((cur (jetpacs-apps-current))
+           (plist (cdr cur))
+           (full-primary (and (eq (plist-get plist :chrome) 'primary)
+                              (null (plist-get plist :dock-core))))
+           (dest-rows (jetpacs-apps-destination-rows))
+           (relocated (jetpacs-apps--relocated-core-rows surface))
+           (core-rows
             (when jetpacs-apps-core-drawer-rows
               (condition-case nil
                   (let ((rows (funcall jetpacs-apps-core-drawer-rows
                                        surface)))
                     (and (listp rows) (cl-every #'jetpacs-node-p rows)
                          rows))
-                (error nil)))
-            (list :spacing 8)))))
+                (error nil)))))
+      (apply #'jetpacs-lazy-column
+             (append
+              (if full-primary
+                  (append
+                   dest-rows
+                   (when dest-rows
+                     (list (jetpacs-with-attrs
+                            (jetpacs-divider)
+                            :key "drawer-system-div")))
+                   relocated
+                   (list (jetpacs-apps-drawer-row)))
+                (append
+                 (list (jetpacs-apps-drawer-row))
+                 dest-rows
+                 relocated))
+              core-rows
+              (list :spacing 8))))))
 
 ;;;; The Apps grid
 
 (defun jetpacs-apps--card (entry)
   (pcase-let ((`(,id . ,plist) entry))
-    (let ((missing (jetpacs-apps-missing-extensions id :app)))
+    (let* ((label (plist-get plist :label))
+           (missing (jetpacs-apps-missing-extensions id :app))
+           (is-default (equal id jetpacs-apps-default-app))
+           (home (jetpacs-apps--home-surface entry))
+           (home-surface-id (or (jetpacs-apps--home-surface-id entry)
+                                "app:hub"))
+           (status-icon
+            (if (equal id (car (jetpacs-apps-current)))
+                (jetpacs-icon "check_circle" :color "primary")
+              (jetpacs-icon "chevron_right"))))
       (jetpacs-chrome-row
-       (plist-get plist :label)
-       :subtitle (if missing
-                     (format "Unavailable: requires %s"
-                             (string-join missing ", "))
-                   (jetpacs-apps--home-surface entry))
+       label
+       :subtitle (cond
+                  (missing
+                   (format "Unavailable: requires %s"
+                           (string-join missing ", ")))
+                  (is-default
+                   (if home
+                       (format "Default launch app · %s" home)
+                     "Default launch app"))
+                  (t home))
        :icon (plist-get plist :icon)
-       :trailing (cond
-                  (missing (jetpacs-icon "warning" :color "warning"))
-                  ((equal id (car (jetpacs-apps-current)))
-                   (jetpacs-icon "check_circle" :color "primary"))
-                  (t (jetpacs-icon "chevron_right")))
+       :trailing (if missing
+                     (jetpacs-icon "warning" :color "warning")
+                   (list
+                    (jetpacs-icon-button
+                     (if is-default "star_filled" "star")
+                     (jetpacs-action
+                      "apps.default.set"
+                      :args (list :app (if is-default "" id)
+                                  :surface (if is-default
+                                               "app:hub"
+                                             home-surface-id))
+                      :when-offline "drop")
+                     :content-description
+                     (if is-default
+                         (format "Clear %s as default launch app" label)
+                       (format "Set %s as default launch app" label)))
+                    status-icon))
        :on-tap (jetpacs-apps--app-open-action id)
        :key (jetpacs-wire-id "ap" id)))))
 
@@ -951,20 +1035,53 @@ the host surface (the S1 point)."
                       :key (jetpacs-wire-id
                             "apd" (concat id "/" (plist-get dest :key)))))
 
+(defun jetpacs-apps--drawer-destinations (id)
+  "App ID's drawer-eligible destinations, resolved and isolated.
+Destinations whose optional `:drawer' is explicitly nil stay in the S1
+registry and persistent bar without duplicating into the drawer."
+  (cl-remove-if
+   (lambda (d)
+     (and (plist-member d :drawer) (null (plist-get d :drawer))))
+   (jetpacs-apps-destinations id)))
+
+(defun jetpacs-apps--destination-rows-for (id dests)
+  "Build drawer rows (with optional `:section' headers) for app ID's DESTS."
+  (let (rows last-section (sec-idx 0))
+    (dolist (d dests)
+      (let ((sec (plist-get d :section)))
+        (when (and sec (not (equal sec last-section)))
+          (setq sec-idx (1+ sec-idx))
+          (push (jetpacs-with-attrs
+                 (jetpacs-section-header sec)
+                 :key (jetpacs-wire-id
+                       "aps" (format "%s/%d/%s" id sec-idx sec)))
+                rows))
+        (setq last-section sec)
+        (push (jetpacs-apps--destination-row id d) rows)))
+    (nreverse rows)))
+
 (defun jetpacs-apps-destination-rows ()
-  "Every registered app's destinations as host-drawer nests.
+  "Every registered app's drawer-eligible destinations.
 The S1 consumption seam (CHROME-VOCABULARY v3, build-within): the HOST
 composes what apps CONTRIBUTE — poc-1's claimed-views drawer restored.
-One collapsible per app that declares destinations (collapsed by
-default, the settings-nest precedent — a plain row header so the whole
-line is the expand target); apps without them cost nothing, and a
-broken destination list costs that app's nest alone
+By default each app with drawer destinations renders one collapsible nest
+\(collapsed by default, the settings-nest precedent — a plain row header
+so the whole line is the expand target).  An app declaring `:drawer-flat'
+t contributes its drawer destination rows flat at the top level instead,
+grouped under optional `:section' headers when consecutive destinations
+declare them.  Apps without drawer destinations cost nothing, and a
+broken destination list costs that app's rows alone
 \(`jetpacs-apps-destinations' isolates)."
-  (delq nil
-        (mapcar
-         (lambda (entry)
-           (pcase-let ((`(,id . ,plist) entry))
-             (when-let* ((dests (jetpacs-apps-destinations id)))
+  (apply
+   #'append
+   (mapcar
+    (lambda (entry)
+      (pcase-let ((`(,id . ,plist) entry))
+        (when-let* ((dests (jetpacs-apps--drawer-destinations id)))
+          (let ((rows (jetpacs-apps--destination-rows-for id dests)))
+            (if (plist-get plist :drawer-flat)
+                rows
+              (list
                (apply #'jetpacs-collapsible
                       (jetpacs-wire-id "apn" id)
                       ;; The same anatomy as the drawer's plain rows:
@@ -976,14 +1093,12 @@ broken destination list costs that app's nest alone
                         :weight 1)
                        :align "center" :spacing 12)
                       (append
-                       (mapcar (lambda (d)
-                                 (jetpacs-apps--destination-row id d))
-                               dests)
+                       rows
                        ;; Collapsed by default — the settings/tools
                        ;; nest precedent, EXPLICIT: collapsible's own
                        ;; default is expanded.
-                       (list :collapsed t))))))
-         jetpacs-apps--registry)))
+                       (list :collapsed t)))))))))
+    jetpacs-apps--registry)))
 
 ;;;; Actions
 
@@ -1058,8 +1173,19 @@ dead deep link must never strand an obsolete host screen."
               (jetpacs-flow-continue
                fallback)
               'stale)
-          (setq jetpacs-apps--current id
-                jetpacs-apps--current-route (and dest route))
+          (let* ((home-id (jetpacs-apps--home-surface-id entry))
+                 (open-surface (and dest (plist-get dest :open-surface)))
+                 (foreign-surface (and open-surface
+                                       (not (equal open-surface home-id))))
+                 (next-route
+                  (if foreign-surface
+                      (if (and (equal jetpacs-apps--current id)
+                               jetpacs-apps--current-route)
+                          jetpacs-apps--current-route
+                        home-route)
+                    (and dest route))))
+            (setq jetpacs-apps--current id
+                  jetpacs-apps--current-route next-route))
           (jetpacs-flow-continue
            (lambda ()
              (if-let* ((verb (and dest (plist-get dest :verb)))
@@ -1105,10 +1231,56 @@ dead deep link must never strand an obsolete host screen."
                (funcall fallback))))
           'accepted))))))
 
+(defun jetpacs-apps--action-set-default (args params)
+  "Set or clear `jetpacs-apps-default-app' from ARGS' `:app'."
+  (let* ((raw (plist-get args :app))
+         (surface (or (plist-get params :surface) "app:jetpacs.app-store")))
+    (if (not (and (plist-member args :app) (stringp raw)))
+        'rejected
+      (let* ((trimmed (string-trim raw))
+             (clearing (string-empty-p trimmed))
+             (entry (unless clearing (assoc trimmed jetpacs-apps--registry))))
+        (cond
+         ((and (not clearing) (null entry)) 'rejected)
+         ((and (not clearing) (jetpacs-apps-missing-extensions trimmed :app))
+          'rejected)
+         (t
+          (let ((before jetpacs-apps-default-app)
+                (next (unless clearing trimmed)))
+            (setq jetpacs-apps-default-app next)
+            (when (functionp jetpacs-apps-persist-default-function)
+              (condition-case err
+                  (funcall jetpacs-apps-persist-default-function next)
+                (error
+                 (setq jetpacs-apps-default-app before)
+                 (jetpacs-toast
+                  (format "Could not save default app: %s"
+                          (error-message-string err)))
+                 (setq entry 'persist-failed))))
+            (if (eq entry 'persist-failed)
+                'rejected
+              (when next
+                (let* ((dests (jetpacs-apps-destinations next))
+                       (home-route
+                        (jetpacs-apps--resolved-home-route entry dests)))
+                  (jetpacs-apps-seed-current next home-route)))
+              (jetpacs-shell-notify
+               (if next
+                   (format "%s set as default launch app"
+                           (or (plist-get (cdr entry) :label) next))
+                 "Default launch app reset to Jetpacs")
+               surface)
+              (jetpacs-flow-continue
+               (lambda ()
+                 (ignore-errors (jetpacs-shell-push surface))))
+              'accepted))))))))
+
 ;; No root of its own (pass 2): the grid folded into the combined Apps
 ;; view on the app-store surface; `jetpacs-apps--card' renders there.
 (jetpacs-defaction "app.grid" #'jetpacs-apps--action-grid)
 (jetpacs-defaction "app.open" #'jetpacs-apps--action-open)
+(jetpacs-defaction "apps.default.set" #'jetpacs-apps--action-set-default
+                   :doc "Set or clear the default app launched at startup")
 (jetpacs-defaction "app.unavailable.dismiss"
                    #'jetpacs-apps--action-dismiss-unavailable)
 

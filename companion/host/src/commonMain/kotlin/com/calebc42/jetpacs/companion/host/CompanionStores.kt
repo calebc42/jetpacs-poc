@@ -155,7 +155,7 @@ class CompanionStores(
             notificationFeatures = renderer.NOTIFICATION_FEATURES,
             widgetFeatures = renderer.WIDGET_FEATURES,
             widgetMembers = memberSupportFromProfiles(
-                renderer.surfaceProfiles(),
+                renderer.surfaceProfiles(platform.settings.designRuntimeEnabled),
                 "widget",
             ),
             // A platform without a widget target keeps wire's own widget
@@ -177,6 +177,7 @@ class CompanionStores(
                     builtins = installation.appProfile.builtins,
                     features = installation.appProfile.features,
                     nodeVocabulary = installation.nodeVocabulary,
+                    memberSupport = memberSupportFromProfiles(installation.surfaceProfiles, "app"),
                 )
             },
         ).also { surfacesInstance = it }
@@ -256,6 +257,6 @@ class CompanionStores(
     companion object {
         const val MAX_EVENT_BYTES = 262_144L
         const val MAX_FIELD_BYTES = 65_536L
-        const val MAX_EDITOR_BYTES = 65_536L
+        const val MAX_EDITOR_BYTES = 262_144L
     }
 }

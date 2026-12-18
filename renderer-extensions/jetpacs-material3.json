@@ -9,7 +9,11 @@
     "material3.app_bar_column",
     "material3.fab_menu",
     "material3.fab",
-    "material3.chronometer"
+    "material3.chronometer",
+    "material3.stepper",
+    "material3.rating_bar",
+    "material3.chip_input",
+    "material3.color_swatches"
   ],
   "targets": {
     "app": [
@@ -19,12 +23,20 @@
       "material3.app_bar_column",
       "material3.fab_menu",
       "material3.fab",
-      "material3.chronometer"
+      "material3.chronometer",
+      "material3.stepper",
+      "material3.rating_bar",
+      "material3.chip_input",
+      "material3.color_swatches"
     ],
     "dialog": [
       "material3.assist_chip",
       "material3.split_button",
-      "material3.chronometer"
+      "material3.chronometer",
+      "material3.stepper",
+      "material3.rating_bar",
+      "material3.chip_input",
+      "material3.color_swatches"
     ],
     "notification": []
   },
@@ -38,6 +50,16 @@
       "type": "string",
       "min_length": 0,
       "max_length": 4096
+    },
+    "chip-value": {
+      "type": "string",
+      "min_length": 1,
+      "max_length": 256
+    },
+    "color-token": {
+      "type": "string",
+      "min_length": 1,
+      "max_length": 64
     },
     "menu-item": {
       "type": "object",
@@ -97,6 +119,48 @@
         }
       },
       "optional": {}
+    },
+    "chip-option": {
+      "type": "object",
+      "required": {
+        "value": {
+          "type": "ref",
+          "ref": "chip-value"
+        }
+      },
+      "optional": {
+        "label": {
+          "type": "ref",
+          "ref": "text"
+        },
+        "icon": {
+          "type": "ref",
+          "ref": "identifier"
+        },
+        "color": {
+          "type": "ref",
+          "ref": "color-token"
+        }
+      }
+    },
+    "swatch-item": {
+      "type": "object",
+      "required": {
+        "value": {
+          "type": "ref",
+          "ref": "identifier"
+        },
+        "color": {
+          "type": "ref",
+          "ref": "color-token"
+        }
+      },
+      "optional": {
+        "label": {
+          "type": "ref",
+          "ref": "text"
+        }
+      }
     }
   },
   "node_schema": {
@@ -370,6 +434,27 @@
           "type": "boolean",
           "description": "Count down to base_ms instead of up from it; stops at zero."
         },
+        "duration_ms": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 253402300799999,
+          "description": "Total interval duration in milliseconds for live progress ring rendering."
+        },
+        "paused_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 253402300799999,
+          "description": "Frozen span in milliseconds displayed while paused instead of live ticking."
+        },
+        "ring": {
+          "type": "boolean",
+          "description": "Draw a circular Material 3 progress dial around the chronometer."
+        },
+        "label": {
+          "type": "ref",
+          "ref": "text",
+          "description": "Optional subtitle or phase label shown beneath the digits."
+        },
         "style": {
           "type": "enum",
           "values": [
@@ -377,9 +462,10 @@
             "body",
             "title",
             "headline",
+            "display",
             "mono"
           ],
-          "description": "Text style; body when absent."
+          "description": "Text style; body when absent, display for hero timers."
         },
         "color": {
           "type": "ref",
@@ -392,10 +478,246 @@
           "description": "Spoken prefix before the time, for example Elapsed."
         }
       }
+    },
+    "material3.stepper": {
+      "description": "A stateful Material 3 numeric stepper with decrement/increment buttons, optional unit suffix, range clamping, and inline error feedback.",
+      "required": {
+        "id": {
+          "type": "ref",
+          "ref": "identifier",
+          "description": "The stateful node id."
+        },
+        "value": {
+          "type": "number",
+          "minimum": -1000000000,
+          "maximum": 1000000000,
+          "description": "The published numeric value."
+        }
+      },
+      "optional": {
+        "min": {
+          "type": "number",
+          "minimum": -1000000000,
+          "maximum": 1000000000,
+          "description": "Lower inclusive bound."
+        },
+        "max": {
+          "type": "number",
+          "minimum": -1000000000,
+          "maximum": 1000000000,
+          "description": "Upper inclusive bound."
+        },
+        "step": {
+          "type": "number",
+          "minimum": 0.001,
+          "maximum": 1000000,
+          "description": "Increment/decrement step; 1 when absent."
+        },
+        "label": {
+          "type": "ref",
+          "ref": "text",
+          "description": "Field label shown beside or above the stepper."
+        },
+        "unit": {
+          "type": "string",
+          "min_length": 0,
+          "max_length": 64,
+          "description": "Optional unit suffix shown beside the number."
+        },
+        "supporting_text": {
+          "type": "ref",
+          "ref": "text",
+          "description": "Helper or validation message shown below the control."
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Marks the control and supporting text with error styling."
+        },
+        "on_change": {
+          "type": "action",
+          "description": "Dispatched with the next numeric value injected as args.value."
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "material3.rating_bar": {
+      "description": "A stateful Material 3 interactive glyph rating bar supporting 1..10 steps, optional half-steps, and zero clearing.",
+      "required": {
+        "id": {
+          "type": "ref",
+          "ref": "identifier",
+          "description": "The stateful node id."
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "description": "The published rating value."
+        }
+      },
+      "optional": {
+        "max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Number of rating glyphs; 5 when absent."
+        },
+        "allow_half": {
+          "type": "boolean",
+          "description": "Allow 0.5 increments instead of whole integers."
+        },
+        "allow_zero": {
+          "type": "boolean",
+          "description": "Allow tapping the active rating again or Clear to set 0."
+        },
+        "icon": {
+          "type": "ref",
+          "ref": "identifier",
+          "description": "Material icon identifier for filled glyphs; star when absent."
+        },
+        "label": {
+          "type": "ref",
+          "ref": "text",
+          "description": "Field label shown above the rating glyphs."
+        },
+        "supporting_text": {
+          "type": "ref",
+          "ref": "text"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "on_change": {
+          "type": "action",
+          "description": "Dispatched with the next numeric rating injected as args.value."
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "material3.chip_input": {
+      "description": "A stateful multi-token chip selector and tag/value entry field.",
+      "required": {
+        "id": {
+          "type": "ref",
+          "ref": "identifier",
+          "description": "The stateful node id."
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "chip-value"
+          },
+          "min_items": 0,
+          "max_items": 256,
+          "description": "The ordered selected string tokens."
+        }
+      },
+      "optional": {
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "chip-option"
+          },
+          "min_items": 0,
+          "max_items": 256,
+          "description": "Curated suggestion chips with optional icons and colors."
+        },
+        "allow_add": {
+          "type": "boolean",
+          "description": "Allow typing and adding custom tokens not in options."
+        },
+        "single_select": {
+          "type": "boolean",
+          "description": "Keep at most one selected token in values."
+        },
+        "label": {
+          "type": "ref",
+          "ref": "text"
+        },
+        "hint": {
+          "type": "ref",
+          "ref": "text",
+          "description": "Placeholder text for the add-token field."
+        },
+        "supporting_text": {
+          "type": "ref",
+          "ref": "text"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "on_change": {
+          "type": "action",
+          "description": "Dispatched with the updated string array injected as args.value."
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "material3.color_swatches": {
+      "description": "A stateful Material 3 color-swatch selector over named palette entries.",
+      "required": {
+        "id": {
+          "type": "ref",
+          "ref": "identifier",
+          "description": "The stateful node id."
+        },
+        "value": {
+          "type": "string",
+          "min_length": 0,
+          "max_length": 128,
+          "description": "The selected swatch value, or empty string when cleared."
+        },
+        "swatches": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "swatch-item"
+          },
+          "min_items": 1,
+          "max_items": 64,
+          "description": "Available color swatches."
+        }
+      },
+      "optional": {
+        "allow_clear": {
+          "type": "boolean",
+          "description": "Allow deselecting the active swatch to empty string."
+        },
+        "label": {
+          "type": "ref",
+          "ref": "text"
+        },
+        "supporting_text": {
+          "type": "ref",
+          "ref": "text"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "on_change": {
+          "type": "action",
+          "description": "Dispatched with the selected swatch value injected as args.value."
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     }
   },
   "stateful_when_present": {
-    "material3.split_button": "checked"
+    "material3.split_button": "checked",
+    "material3.stepper": "value",
+    "material3.rating_bar": "value",
+    "material3.chip_input": "values",
+    "material3.color_swatches": "value"
   },
   "at_least_one_non_empty": {
     "material3.split_button": [

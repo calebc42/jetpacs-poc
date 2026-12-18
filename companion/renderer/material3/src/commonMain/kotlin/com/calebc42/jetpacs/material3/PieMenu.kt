@@ -30,11 +30,26 @@ import kotlin.math.sin
 
 @Composable
 fun RenderPieMenu(menuId: String, spec: JsonObject, bridge: MaterialRendererHost) {
+    if (spec.arrOrNull("categories") == null) return
+    if (LocalInSystemOverlay.current) {
+        PieMenuSurface(menuId, spec, bridge)
+    } else {
+        Dialog(onDismissRequest = { bridge.pieMenuDismiss(menuId) }) {
+            PieMenuSurface(menuId, spec, bridge)
+        }
+    }
+}
+
+/** Shared radial menu surface used inside both Activity dialogs and system overlay windows. */
+@Composable
+fun PieMenuSurface(menuId: String, spec: JsonObject, bridge: MaterialRendererHost) {
     val categories = spec.arrOrNull("categories") ?: return
     var expanded by remember(menuId) { mutableStateOf<Int?>(null) }
-    Dialog(onDismissRequest = { bridge.pieMenuDismiss(menuId) }) {
-        androidx.compose.material3.Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Box(Modifier.size(320.dp), contentAlignment = Alignment.Center) {
+    androidx.compose.material3.Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Box(Modifier.size(320.dp), contentAlignment = Alignment.Center) {
             spec.stringOr("center_label").takeIf { it.isNotEmpty() }?.let {
                 Text(it, style = MaterialTheme.typography.titleMedium)
             }
@@ -60,7 +75,6 @@ fun RenderPieMenu(menuId: String, spec: JsonObject, bridge: MaterialRendererHost
                         x = (120 * cos(angle)).dp, y = (120 * sin(angle)).dp),
                 ) { Text(entry.stringOr("label")) }
             }
-        }
         }
     }
 }

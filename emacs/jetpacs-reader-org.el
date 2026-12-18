@@ -431,6 +431,7 @@ generic buffer drill."
       (with-current-buffer buffer
         (org-remove-occur-highlights)
         (org-fold-show-all))))
+  (jetpacs-reader-state-set path :org-window-start nil)
   (jetpacs-reader-org--apply-visibility path buffer)
   (jetpacs-reader-state-set path :org-query "")
   (jetpacs-reader-state-set path :org-hits nil))
@@ -443,6 +444,7 @@ Signals `user-error' for invalid or excessive input."
   (when (string-empty-p (string-trim query))
     (user-error "Query cannot be empty"))
   (jetpacs-reader-org--invalidate-path path)
+  (jetpacs-reader-state-set path :org-window-start nil)
   (let ((buffer (jetpacs-reader-org--buffer path)))
     (with-current-buffer buffer
       (org-remove-occur-highlights)
@@ -505,6 +507,140 @@ Signals `user-error' for invalid or excessive input."
                 (jetpacs-reader--key (plist-get context :path)))
          (plist-get context :mark-pos))))
 
+(defconst jetpacs-reader-org--window-fragment-chars 1024
+  "Target source characters in fragments of unusually long lines.")
+
+(defun jetpacs-reader-org--window-start (path buffer)
+  "Return PATH's live reading anchor in BUFFER, clamped to its restriction."
+  (with-current-buffer buffer
+    (let* ((anchor (jetpacs-reader-state-get path :org-window-start))
+           (context (or jetpacs-files-editor-context
+                        (jetpacs-files-current-edit-context)))
+           (mark (and (equal (jetpacs-reader--key path)
+                             (jetpacs-reader--key (plist-get context :path)))
+                      (plist-get context :mark-pos))))
+      (if (and (integerp mark) (<= (point-min) mark (point-max)))
+          (save-excursion (goto-char mark) (line-beginning-position))
+        (max (point-min) (min (point-max)
+                             (if (and (markerp anchor) (eq (marker-buffer anchor) buffer))
+                                 (marker-position anchor) (point-min))))))))
+
+(defun jetpacs-reader-org--window-limit (start)
+  "Return the source endpoint of up to 80 visible fragments after START.
+Hidden regions consume no fragment quota.  This does not alter Org folds."
+  (save-excursion
+    (goto-char start)
+    (let ((remaining 80))
+      (while (and (> remaining 0) (< (point) (point-max)))
+        (if (jetpacs-buffer--invisible-at (point))
+            (goto-char (next-single-char-property-change
+                        (point) 'invisible nil (point-max)))
+          (let* ((eol (line-end-position))
+                 (end (jetpacs-buffer-fragment-end
+                       (point) eol jetpacs-reader-org--window-fragment-chars)))
+            (goto-char (if (= end eol) (min (point-max) (1+ end)) end))
+            (setq remaining (1- remaining)))))
+      (point))))
+
+(defun jetpacs-reader-org--window-before (position count)
+  "Return an earlier source position COUNT visible fragments before POSITION."
+  (save-excursion
+    (goto-char position)
+    (dotimes (_ count)
+      (when (> (point) (point-min))
+        (backward-char)
+        (while (and (> (point) (point-min))
+                    (jetpacs-buffer--invisible-at (point)))
+          (goto-char (max (point-min)
+                          (1- (previous-single-char-property-change
+                               (point) 'invisible nil (point-min))))))
+        (let* ((bol (line-beginning-position))
+               (chars jetpacs-reader-org--window-fragment-chars)
+               (stride (- chars (min 128 (/ chars 4))))
+               (fragment (/ (- (point) bol) stride)))
+          (goto-char
+           (if (<= (- (line-end-position) bol) (* 4 chars)) bol
+             (jetpacs-buffer--fragment-boundary (+ bol (* fragment stride)) bol chars))))))
+    (point)))
+
+(defun jetpacs-reader-org--window-action (path start position)
+  "Describe reading PATH from POSITION instead of START at the current revision."
+  (jetpacs-action "jetpacs.reader.org.continue"
+                  :args (list :path path :from start :position position
+                              :tick (buffer-chars-modified-tick))
+                  :when-offline "drop"))
+
+(defun jetpacs-reader-org--continue (args params)
+  "Move the active reader using ARGS after checking revision and PARAMS."
+  (let ((path (plist-get args :path)) (position (plist-get args :position)))
+    (cond
+     ((not (and (stringp path) (integerp position))) 'rejected)
+     ((or (jetpacs-event-stale-p params)
+          (not (jetpacs-reader-current-path-p path))
+          (not (jetpacs-reader-org--bounded-document-p path))) 'stale)
+     (t
+      (let ((buffer (jetpacs-reader-org--buffer path)))
+        (with-current-buffer buffer
+          (if (not (and (equal (plist-get args :tick) (buffer-chars-modified-tick))
+                        (equal (plist-get args :from)
+                               (jetpacs-reader-org--window-start path buffer))
+                        (<= (point-min) position) (<= position (point-max))))
+              'stale
+            (jetpacs-reader-state-set path :org-window-start (copy-marker position))
+            ;; A followed link's one-shot target must not pull a later window
+            ;; back to the destination on every surface rebuild.
+            (setf (plist-get jetpacs-files--edit :mark-pos) nil)
+            (jetpacs-reader-org--invalidate-path path)
+            (jetpacs-reader-refresh params)
+            'accepted)))))))
+
+(defun jetpacs-reader-org--render-window (path buffer mark-pos)
+  "Render a bounded, overlapping reading window for PATH in BUFFER.
+MARK-POS is an explicit link/search destination.  Org is never narrowed, so
+partial source fragments retain their real links, faces and block context."
+  (with-current-buffer buffer
+    (let* ((start (jetpacs-reader-org--window-start path buffer))
+           (start (if (and mark-pos (<= (point-min) mark-pos (point-max)))
+                      (save-excursion (goto-char mark-pos) (line-beginning-position))
+                    start))
+           (limit (jetpacs-reader-org--window-limit start))
+           (jetpacs-buffer-run-chars jetpacs-reader-org--window-fragment-chars)
+           (jetpacs-buffer-region-end start)
+           (nodes (jetpacs-org-render buffer start limit))
+           (end jetpacs-buffer-region-end)
+           (previous (and (> start (point-min))
+                          (jetpacs-reader-org--window-action
+                           path start (jetpacs-reader-org--window-before start 64))))
+           (next (and (> end start) (< end (point-max))
+                      (let* ((count 40)
+                             (overlap (jetpacs-reader-org--window-before end count)))
+                        (while (and (> count 1) (<= overlap start))
+                          (setq count (/ count 2)
+                                overlap (jetpacs-reader-org--window-before end count)))
+                        (jetpacs-reader-org--window-action
+                         path start (if (> overlap start) overlap end)))))
+           (children
+            (append (when previous
+                      (list (jetpacs-with-attrs
+                             (jetpacs-button "Earlier content" previous :variant "text")
+                             :key "org-reader-earlier")))
+                    nodes
+                    (when next
+                      (list (jetpacs-with-attrs
+                             (jetpacs-button "Continue reading" next :variant "text")
+                             :key "org-reader-continue")))
+                    (when (and (= start end) (< end (point-max)))
+                      (list (jetpacs-text "This section exceeds the reader budget. Use Edit as text."))))))
+      (apply #'jetpacs-lazy-column
+             (append
+              (delq nil (cons (jetpacs-reader-org--search-controls path) children))
+              (when (and previous (jetpacs-node-member-advertised-p
+                                   "lazy_column" "on_start_reached"))
+                (list :on-start-reached previous))
+              (when (and next (jetpacs-node-member-advertised-p
+                               "lazy_column" "on_end_reached"))
+                (list :on-end-reached next)))))))
+
 (defun jetpacs-reader-org--render-live-tree (path buffer mark-pos)
   "Render one live PATH tree from BUFFER with optional MARK-POS."
   (jetpacs-reader-org--apply-reader-mode path buffer)
@@ -512,11 +648,13 @@ Signals `user-error' for invalid or excessive input."
          (jetpacs-reader-org--reader-mode-p path))
         (jetpacs-org-render-reader-typography t)
         (jetpacs-buffer-scroll-position mark-pos))
-    (apply #'jetpacs-lazy-column
-           (delq nil
-                 (append
-                  (list (jetpacs-reader-org--search-controls path))
-                  (jetpacs-org-render buffer))))))
+    (if (jetpacs-reader-org--bounded-document-p path)
+        (jetpacs-reader-org--render-window path buffer mark-pos)
+      (apply #'jetpacs-lazy-column
+             (delq nil
+                   (append
+                    (list (jetpacs-reader-org--search-controls path))
+                    (jetpacs-org-render buffer)))))))
 
 (defun jetpacs-reader-org--render-canonical-tree
     (path buffer mark-pos reuse)
@@ -585,7 +723,8 @@ Signals `user-error' for invalid or excessive input."
 (defun jetpacs-reader-org--schedule-prewarm (path)
   "Schedule bounded idle prewarming for PATH when configured."
   (jetpacs-reader-org--cancel-prewarm)
-  (when (and (numberp jetpacs-reader-org-prewarm-idle-seconds)
+  (when (and (not (jetpacs-reader-org--bounded-document-p path))
+             (numberp jetpacs-reader-org-prewarm-idle-seconds)
              (>= jetpacs-reader-org-prewarm-idle-seconds 0))
     (setq jetpacs-reader-org--prewarm-timer
           (run-with-idle-timer
@@ -600,9 +739,20 @@ Signals `user-error' for invalid or excessive input."
         (jetpacs-claim-node-id base))
     base))
 
+(defun jetpacs-reader-org--bounded-document-p (path)
+  "Whether PATH is hosted independently of whole-document editor limits.
+Large documents render only the selected Org visibility.  Preparing hidden
+variants or warming the fully unfolded document defeats demand loading."
+  (let ((context (or jetpacs-files-editor-context
+                     (jetpacs-files-current-edit-context))))
+    (and (plist-get context :paged)
+         (equal (jetpacs-reader--key path)
+                (jetpacs-reader--key (plist-get context :path))))))
+
 (defun jetpacs-reader-org--retained-capable-p (path buffer)
   "Whether PATH in BUFFER may use the optional retained-variant profile."
-  (and (jetpacs-client)
+  (and (not (jetpacs-reader-org--bounded-document-p path))
+       (jetpacs-client)
        (jetpacs-reader-current-path-p path)
        (jetpacs-node-advertised-p "variant_host" :app)
        (jetpacs-builtin-advertised-p "variant.switch" :app)
@@ -750,7 +900,8 @@ one bounded `variant_host'; every fallback remains the remote refresh path."
               (jetpacs-reader-state-get
                path :org-visibility-cache-request nil))
              (tree
-              (if (jetpacs-reader-org--canonical-p path buffer)
+              (if (and (not (jetpacs-reader-org--bounded-document-p path))
+                       (jetpacs-reader-org--canonical-p path buffer))
                   (jetpacs-reader-org--render-canonical-tree
                    path buffer mark-pos reuse)
                 (jetpacs-reader-org--render-live-tree
@@ -1662,11 +1813,54 @@ drafts, and failed writes roll back the buffer while leaving the dialog open."
     "jetpacs.org.call.edit" "jetpacs.org.call.save" "jetpacs.org.call.cancel"
     "jetpacs.org.call.execute"
     "jetpacs.org.footnote.open" "jetpacs.org.footnote.edit"
-    "jetpacs.org.footnote.save")
-  "The inline editor and footnote verbs, for the register/unregister sweep.")
+    "jetpacs.org.footnote.save" "jetpacs.org.cite.open")
+  "The inline editor, footnote, and citation verbs, for the sweep.")
+
+(defun jetpacs-reader-org--on-cite-open (args params)
+  "Follow ARGS' exposed `org-cite' reference in its allowlisted Org buffer.
+PARAMS supplies the originating surface for diagnostic notifications."
+  (let* ((name (plist-get args :buffer))
+         (pos (plist-get args :pos))
+         (tick (plist-get args :tick))
+         (surface (plist-get params :surface))
+         (buffer (and (stringp name) (get-buffer name))))
+    (cond
+     ((not (and buffer (integerp pos) (integerp tick)
+                (jetpacs-buffer-exposed-p name pos "jetpacs.org.cite.open")))
+      'rejected)
+     ((jetpacs-event-stale-p params) 'stale)
+     (t
+      (condition-case err
+          (with-current-buffer buffer
+            (org-with-wide-buffer
+             (ebp-org-check-file buffer-file-name)
+             (if (or (/= tick (buffer-chars-modified-tick))
+                     (not (<= (point-min) pos (point-max))))
+                 'stale
+               (goto-char pos)
+               (let ((datum (org-element-context)))
+                 (if (not (memq (org-element-type datum)
+                                '(citation citation-reference)))
+                     'stale
+                   (jetpacs-flow-continue
+                    (lambda ()
+                      (condition-case follow-err
+                          (with-current-buffer buffer
+                            (org-with-wide-buffer
+                             (goto-char pos)
+                             (require 'oc)
+                             (org-cite-follow (org-element-context) nil)))
+                        (error
+                         (jetpacs-shell-notify
+                          (jetpacs-error-label follow-err) surface)))))
+                   'accepted)))))
+        (ebp-org-refused 'rejected)
+        (ebp-org-unresolved 'stale)
+        (error (jetpacs-shell-notify (jetpacs-error-label err) surface)
+               'rejected))))))
 
 (defun jetpacs-reader-org--register-editor-verbs ()
-  "Register the inline Babel editor and footnote verbs (ownerless)."
+  "Register the inline Babel editor, footnote, and citation verbs (ownerless)."
   (jetpacs-defaction "jetpacs.org.source.edit"
                      #'jetpacs-reader-org--on-source-edit
                      :doc "Open an inline draft of this source block's code and language")
@@ -1696,7 +1890,10 @@ drafts, and failed writes roll back the buffer while leaving the dialog open."
                      :doc "Switch this footnote dialog from reading to editing")
   (jetpacs-defaction "jetpacs.org.footnote.save"
                      #'jetpacs-reader-org--on-footnote-save
-                     :doc "Save this dialog's footnote text after checking source and disk freshness"))
+                     :doc "Save this dialog's footnote text after checking source and disk freshness")
+  (jetpacs-defaction "jetpacs.org.cite.open"
+                     #'jetpacs-reader-org--on-cite-open
+                     :doc "Follow this exposed Org citation reference"))
 
 (defun jetpacs-reader-org-reset-editors ()
   "Drop the inline Babel draft and retire the footnote dialog."
@@ -1719,6 +1916,9 @@ drafts, and failed writes roll back the buffer while leaving the dialog open."
   ;; only when the link source is the document Files currently presents.
   (setq jetpacs-org-render-follow-destination-function
         #'jetpacs-reader-org--present-followed-destination)
+  (jetpacs-defaction "jetpacs.reader.org.continue"
+                     #'jetpacs-reader-org--continue
+                     :doc "Read another bounded region without changing Org content or folds")
   (unless jetpacs-reader-org--registered
     (setq jetpacs-reader-org--registered t)
     (jetpacs-defaction "jetpacs.reader.org.reader-mode"
@@ -1747,7 +1947,8 @@ drafts, and failed writes roll back the buffer while leaving the dialog open."
   (when jetpacs-reader-org--registered
     (setq jetpacs-reader-org--registered nil)
     (jetpacs-reader-unregister 'org)
-    (dolist (action (append '("jetpacs.reader.org.reader-mode"
+    (dolist (action (append '("jetpacs.reader.org.continue"
+                              "jetpacs.reader.org.reader-mode"
                               "jetpacs.reader.org.visibility"
                               "jetpacs.reader.org.search-toggle"
                               "jetpacs.reader.org.search-mode"

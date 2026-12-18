@@ -1,0 +1,86 @@
+#+TITLE: Proposed automatic list continuation contract
+#+STARTUP: overview
+
+* Status
+Approved by the user on 2026-10-30. Implemented as EBP amendment 210, with
+negotiated sender hooks, receiver admission, and a shared Compose edge observer.
+The earlier automatic-review rejection was resolved by that explicit approval.
+Device and regression evidence is recorded in the release notes/report.
+
+The Companion app profile explicitly lists its installed node members, derived
+from the installed vocabulary in both runtime configurations. Restricted
+widget/notification profiles retain their own support declarations.
+
+The Material list supplies its own scrolling state and current boundary state.
+The observer dispatches direct user overscroll and terminal overscroll from a
+user-initiated fling. Saveable per-edge descriptor state prevents unrelated
+updates and restored presentation from redispatching. The Org reader uses the
+same revision-checked actions as its explicit buttons.
+
+* Normative contract in SPEC 17.3
+A =lazy_column= may author =on_start_reached= and =on_end_reached= action
+descriptors for bounded content continuation. Each hook must be explicitly
+listed in the target profile's =members.nodes.lazy_column= before a sender
+emits it. An omitted =members= object does not advertise these new hooks.
+
+The Companion dispatches the relevant descriptor when user scrolling attempts
+to move beyond the currently presented start or end. Initial layout,
+recomposition, and programmatic scroll restoration must not dispatch it.
+Each edge descriptor dispatches at most once while its authored JSON value
+remains unchanged at the same presentation identity. Changing or removing that
+edge descriptor rearms that edge; unrelated surface updates do not rearm it.
+No value is injected. Existing action authorization, staleness, and offline
+policy apply. Reader requests use =when_offline: "drop"=.
+
+Every replacement snapshot remains subject to existing frame, node, span and
+aggregate limits. These hooks do not authorize an unbounded retained list.
+Compatible keyed rows keep their presentation state when overlapping content
+replaces a window. Senders also provide an explicit continuation action for
+accessibility and receivers without these hooks.
+
+* Wire example
+#+begin_src json
+{
+  "t": "lazy_column",
+  "children": [{"t": "text", "key": "row-80", "text": "Visible content"}],
+  "on_end_reached": {
+    "action": "document.continue",
+    "args": {"cursor": "next"},
+    "when_offline": "drop"
+  }
+}
+#+end_src
+Cursor interpretation belongs to the application. The renderer knows only the
+list, its edge, and the authored descriptor; it does not know Org or filenames.
+
+* Implementation scope
+- =ebp=: SPEC 17.3, amendment log, two lazy-column optional members and action
+  hook keys in contract.json, a conformance golden, and reference validation.
+- =ebp-kmp=: regenerate Vocabulary.kt; thread explicit app members through
+  live/stale snapshot admission and restored surfaces, including the dynamic
+  runtime configuration. Test admission and action descriptors. Durable delivery
+  semantics are unchanged.
+- =ebp-compose=: regenerate typed LazyColumnMembers and provide the saveable
+  Foundation edge observer, with per-edge deduplication and restoration tests.
+- =jetpacs-poc=: regenerate the sender vocabulary; add explicitly negotiated
+  builder options and renderer edge observation; test per-edge deduplication,
+  stable viewport anchors, old-client fallback and document-revision guards.
+  Build and test the resulting APK, then repeat the native reading journey.
+
+* Risks and acceptance checks
+Accidental re-dispatch could create a load loop. Restored scroll state could
+trigger unintended reads. A member emitted to an old client could reject a
+surface. Overlap that is too small could move the reader's position. Tests
+must specifically cover those failures, disconnected operation, direction
+changes, content shorter than the viewport, and process recreation.
+
+The existing tablet witness for explicit forward continuation preserved
+ROW0047 at exactly the same screen coordinates while new rows appeared below.
+That is evidence for overlap retention; it does not qualify automatic scrolling.
+
+* Verification
+See [[file:../../jetpacs-baselines/2026-10-30-automatic-continuation/REPORT.org][the implementation and tablet report]]. The live Org fixture traversed two
+windows forward and two backward using gestures only. Explicit member support
+is tested at the sender, receiver validator, actual surface store, and app
+profile. A receiver integration regression now guards against advertising a
+member map but dropping it before snapshot validation.

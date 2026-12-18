@@ -1,8 +1,11 @@
 # Elisp-authored design runtime
 
-Status: implemented as an experimental, default-off Companion feature. The
-receiver advertises it for app surfaces only when the user enables
-**Experimental Elisp design runtime** and reconnects.
+Status: supported, default-on Companion feature. Android and desktop enable
+it when no preference has been saved; existing explicit on/off choices survive
+upgrades. **Settings → Jetpacs Settings → Appearance → Elisp design runtime**
+controls it. Changing the setting reconnects Emacs so app and dialog profiles,
+validation, and rendering switch together. Promotion does not replace the
+release/device verification gates below.
 
 This document is an implementation map and a statement of durable design
 decisions. The `jetpacs.design` extension remains Jetpacs-specific; it does not
@@ -19,7 +22,7 @@ add Jetpacs, Compose, Material, or Android concepts to EBP.
 | Toolkit-neutral parsing and compilation | [`../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/DesignModel.kt`](../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/DesignModel.kt) |
 | Foundation scope renderer and style adapter | [`../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/JetpacsDesignRenderer.kt`](../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/JetpacsDesignRenderer.kt), [`JetpacsDesignStyleAdapter.kt`](../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/JetpacsDesignStyleAdapter.kt) |
 | Canonical-node override registry | [`../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/JetpacsDesignTextRenderer.kt`](../../jetpacs-components/renderer/jetpacs/src/commonMain/kotlin/com/calebc42/jetpacs/renderer/jetpacs/JetpacsDesignTextRenderer.kt) |
-| Companion admission and renderer installation | [`../../companion/app/src/main/kotlin/com/calebc42/jetpacs/companion/CompanionRenderer.kt`](../../companion/app/src/main/kotlin/com/calebc42/jetpacs/companion/CompanionRenderer.kt) |
+| Companion admission and renderer installation | [`../../companion/host/src/commonMain/kotlin/com/calebc42/jetpacs/companion/host/CompanionRenderer.kt`](../../companion/host/src/commonMain/kotlin/com/calebc42/jetpacs/companion/host/CompanionRenderer.kt) |
 | Host presentation and bounded scaffold traversal | [`../../emacs/jetpacs-chrome.el`](../../emacs/jetpacs-chrome.el), [`jetpacs-shell.el`](../../emacs/jetpacs-shell.el) |
 | Interactive profile authoring | [`../../jetpacs-component-catalog/lisp/jetpacs-design-lab.el`](../../jetpacs-component-catalog/lisp/jetpacs-design-lab.el) |
 
@@ -58,7 +61,8 @@ sends executable Elisp.
 - The Companion installs extension ownership, typed semantic validation,
   profile advertisement, extension rendering, and canonical overrides as one
   configuration. It must not advertise a partial installation.
-- The runtime is opt-in. With it disabled, cached design nodes remain
+- The runtime defaults on while retaining an explicit off setting for
+  compatibility and diagnosis. With it disabled, cached design nodes remain
   structurally recognizable for safe child traversal, but the Companion does
   not claim, validate, or execute the extension.
 - A profile may alter presentation, not node meaning, action order, state
@@ -172,7 +176,8 @@ occupies a stable node position so an error does not reset disclosure state.
 
 ## Known limitations
 
-- The runtime remains experimental, default-off, and limited to app surfaces.
+- The runtime is installed for app and dialog surfaces; notification, widget,
+  and tile targets keep their own restricted profiles.
 - Canonical coverage is deliberately partial. Unsupported shapes fall back to
   the ordinary renderer, so a scope can still contain Material-presented
   controls.

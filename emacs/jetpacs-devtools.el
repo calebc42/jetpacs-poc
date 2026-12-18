@@ -519,6 +519,21 @@ rides the profiler like a push's."
     (apply orig client surface ops
            (jetpacs-devtools--wrap-callback keys seq "surface.data"))))
 
+(defun jetpacs-devtools--observe-sections (orig client surface base replacements &rest keys)
+  "Record section REPLACEMENTS against BASE, then call ORIG unchanged.
+CLIENT, SURFACE and KEYS retain their usual endpoint meaning."
+  (let* ((timing (ignore-errors (jetpacs-devtools--send-timing surface)))
+         (seq (ignore-errors
+                (jetpacs-devtools--push-event
+                 'patch :surface surface :method "surface.patch"
+                 :count (length replacements)
+                 :bytes (and jetpacs-devtools-profile
+                             (jetpacs-node-wire-bytes (vconcat replacements)))
+                 :tap-ms (car timing) :prep-ms (cdr timing)
+                 :detail (and jetpacs-devtools-recording replacements)))))
+    (apply orig client surface base replacements
+           (jetpacs-devtools--wrap-callback keys seq "surface.patch"))))
+
 (defun jetpacs-devtools--observe-remove (orig client surface &rest keys)
   "Around ORIG, `ebp-client-surface-remove': record CLIENT's removal of SURFACE.
 KEYS pass through with the callback wrapped."
@@ -1274,6 +1289,9 @@ nobody is looking at."
   (add-hook 'jsonrpc-event-hook #'jetpacs-devtools--observe-frame))
 (unless (advice-member-p #'jetpacs-devtools--observe-inbound-octets 'ebp--receive-strict)
   (advice-add 'ebp--receive-strict :before #'jetpacs-devtools--observe-inbound-octets))
+
+(unless (advice-member-p #'jetpacs-devtools--observe-sections 'ebp-client-surface-patch)
+  (advice-add 'ebp-client-surface-patch :around #'jetpacs-devtools--observe-sections))
 
 (provide 'jetpacs-devtools)
 ;;; jetpacs-devtools.el ends here

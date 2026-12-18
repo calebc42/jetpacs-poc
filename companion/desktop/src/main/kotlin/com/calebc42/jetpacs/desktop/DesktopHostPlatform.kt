@@ -122,7 +122,13 @@ class DesktopHostPlatform(
         override fun rearmAfterRecovery(stores: CompanionStores) = Unit
         override fun timeScheduleChanged(stores: CompanionStores) = Unit
         override fun triggerNotification(notify: JsonObject) = Unit
-        override fun postReminder(owner: String, reminderId: String, atMs: Long, payload: JsonObject) = Unit
+        override fun postReminder(
+            owner: String,
+            reminderId: String,
+            atMs: Long,
+            payload: JsonObject,
+            createdAtMs: Long,
+        ) = Unit
 
         /** The window is the only presentation; a lost session is a toast there. */
         override fun reconnectNotification(show: Boolean) {
@@ -212,10 +218,19 @@ class DesktopSettings(private val file: Path) : HostSettings {
         set(value) = write(COMPLETION_NARROWING, if (value == CompletionNarrowing.CONTAINS) "contains" else "strict")
 
     override val designRuntimeEnabled: Boolean
-        get() = read(DESIGN_RUNTIME_ENABLED) == "true"
+        get() = read(DESIGN_RUNTIME_ENABLED)?.toBoolean()
+            ?: com.calebc42.jetpacs.companion.host.DesignRuntime.DEFAULT_ENABLED
 
     override fun persistDesignRuntimeEnabled(enabled: Boolean): Boolean =
         runCatching { write(DESIGN_RUNTIME_ENABLED, enabled.toString()) }.isSuccess
+
+    override var editorRichMode: Boolean
+        get() = read(EDITOR_RICH_MODE)?.toBoolean() ?: true
+        set(value) = write(EDITOR_RICH_MODE, value.toString())
+
+    override var defaultAppSurface: String
+        get() = read(DEFAULT_APP_SURFACE)?.takeIf { it.startsWith("app:") } ?: "app:hub"
+        set(value) = write(DEFAULT_APP_SURFACE, value)
 
     /** The pairing screen was acknowledged once; the window opens on the catalog afterwards. */
     var onboardingComplete: Boolean
@@ -243,5 +258,7 @@ class DesktopSettings(private val file: Path) : HostSettings {
         const val COMPLETION_NARROWING = "completion_narrowing"
         const val DESIGN_RUNTIME_ENABLED = "elisp_design_runtime_enabled"
         const val ONBOARDING_COMPLETE = "onboarding_complete"
+        const val EDITOR_RICH_MODE = "editor_rich_mode"
+        const val DEFAULT_APP_SURFACE = "default_app_surface"
     }
 }

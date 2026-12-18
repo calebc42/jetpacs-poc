@@ -81,7 +81,8 @@ ${transportForms(port, socketPath)}
         "jetpacs-theme", "jetpacs-gallery", "jetpacs-clip", "jetpacs-device", "jetpacs-launcher",
         "jetpacs-keymap", "jetpacs-emacs-ui", "ebp-org", "jetpacs-reader", "jetpacs-editor",
         "jetpacs-org-links", "jetpacs-dates", "jetpacs-org", "jetpacs-org-structure",
-        "jetpacs-org-save", "jetpacs-org-inline", "jetpacs-org-toolbar", "jetpacs-org-habits",
+        "jetpacs-org-save", "jetpacs-org-inline", "jetpacs-org-toolbar",
+        "jetpacs-screentime", "jetpacs-automations", "jetpacs-org-habits",
         "jetpacs-reminders", "jetpacs-org-reminders", "jetpacs-org-capture", "jetpacs-org-clock",
         "ebp-complete",
     )

@@ -53,7 +53,7 @@
                 (cl-function (lambda (text &key duration-s)
                                (ignore duration-s) (push text toasts))))
                ((symbol-function 'jetpacs-settings-refresh)
-                (lambda () (cl-incf refreshes)))
+                (lambda (&optional _surface) (cl-incf refreshes)))
                ((symbol-function 'jetpacs-customize--refresh)
                 (lambda () (cl-incf refreshes))))
        (ignore saved toasts refreshes)
@@ -245,13 +245,42 @@ do not require callers to mutate the foundation registry themselves."
 (ert-deftest jetpacs-settings-actions-declare-their-public-contract ()
   "Every settings verb exposes readable docs and its consumed arguments."
   (dolist (name '("settings.set" "settings.reset"
-                  "settings.emacs" "settings.app" "settings.refresh"))
+                  "settings.emacs" "settings.app" "settings.refresh"
+                  "jetpacs.icons.sync"))
     (let ((doc (plist-get (jetpacs-action-schema name) :doc)))
       (should (and (stringp doc) (not (string-empty-p doc))))))
   (should (equal (mapcar (lambda (arg) (plist-get arg :name))
                          (plist-get (jetpacs-action-schema "settings.set")
                                     :args))
                  '(name value))))
+
+(ert-deftest jetpacs-settings-icons-sync-updates-and-validates ()
+  "`jetpacs.icons.sync' validates, sorts, and resets `jetpacs-user-icons'."
+  (let ((jetpacs-user-icons nil)
+        (continuations nil))
+    (cl-letf (((symbol-function 'jetpacs-flow-continue)
+               (lambda (fn) (push fn continuations))))
+      (should (eq (jetpacs-settings--action-icons-sync nil nil) 'rejected))
+      (should (eq (jetpacs-settings--action-icons-sync
+                   '(:icons [(:slug "bad/slug" :name "Bad")]) nil)
+                  'rejected))
+      (should (eq (jetpacs-settings--action-icons-sync
+                   '(:icons [(:slug "guitar" :name "Guitar")
+                             (:slug "anvil" :name "Anvil")])
+                   nil)
+                  'accepted))
+      (should (equal jetpacs-user-icons
+                     '(("anvil" . "Anvil") ("guitar" . "Guitar"))))
+      (should (= (length continuations) 1))
+      ;; Identical catalog does not schedule redundant surface pushes.
+      (should (eq (jetpacs-settings--action-icons-sync
+                   '(:icons [(:slug "anvil" :name "Anvil")
+                             (:slug "guitar" :name "Guitar")])
+                   nil)
+                  'accepted))
+      (should (= (length continuations) 1)))
+    (jetpacs-settings--reset-user-icons)
+    (should-not jetpacs-user-icons)))
 
 ;;;; The one-live-dialog slot (§3 step 2)
 

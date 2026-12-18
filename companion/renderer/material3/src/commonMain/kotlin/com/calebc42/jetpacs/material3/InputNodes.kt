@@ -1305,8 +1305,9 @@ internal fun RenderDateButton(node: JsonObject, ctx: RenderCtx, m: Modifier) {
     val onPick = p[DateButtonMembers.OnPick]
     var show by remember { mutableStateOf(false) }
     var platform by remember { mutableStateOf(false) }
+    val inOverlay = LocalInSystemOverlay.current
     PickerFace(p[DateButtonMembers.Label].orEmpty(), p.getOr(DateButtonMembers.Enabled, true),
-        ctx, m) { native -> platform = native && hasPlatformPickers; show = true }
+        ctx, m) { native -> platform = !inOverlay && native && hasPlatformPickers; show = true }
     if (show && platform) {
         PlatformDateDialog(
             p[DateButtonMembers.Value].orEmpty(),
@@ -1351,19 +1352,43 @@ internal fun RenderDateButton(node: JsonObject, ctx: RenderCtx, m: Modifier) {
             initialDisplayMode = if (p[DateButtonMembers.Mode]?.wire.orEmpty() == "input")
                 DisplayMode.Input else DisplayMode.Picker,
             selectableDates = selectable)
-        DatePickerDialog(
-            onDismissRequest = { show = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    val millis = state.selectedDateMillis
-                    show = false
-                    if (millis != null && onPick != null)
-                        ctx.action(onPick, JsonPrimitive(isoDateFromUtcMillis(millis)))
-                }) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(onClick = { show = false }) { Text("Cancel") }
-            }) { DatePicker(state = state) }
+        if (inOverlay) {
+            androidx.compose.material3.Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                tonalElevation = 4.dp,
+            ) {
+                Column(Modifier.padding(8.dp)) {
+                    DatePicker(state = state)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { show = false }) { Text("Cancel") }
+                        TextButton(onClick = {
+                            val millis = state.selectedDateMillis
+                            show = false
+                            if (millis != null && onPick != null)
+                                ctx.action(onPick, JsonPrimitive(isoDateFromUtcMillis(millis)))
+                        }) { Text("OK") }
+                    }
+                }
+            }
+        } else {
+            DatePickerDialog(
+                onDismissRequest = { show = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val millis = state.selectedDateMillis
+                        show = false
+                        if (millis != null && onPick != null)
+                            ctx.action(onPick, JsonPrimitive(isoDateFromUtcMillis(millis)))
+                    }) { Text("OK") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { show = false }) { Text("Cancel") }
+                }) { DatePicker(state = state) }
+        }
     }
 }
 
@@ -1380,8 +1405,9 @@ internal fun RenderTimeButton(node: JsonObject, ctx: RenderCtx, m: Modifier) {
     val onPick = p[TimeButtonMembers.OnPick]
     var show by remember { mutableStateOf(false) }
     var platform by remember { mutableStateOf(false) }
+    val inOverlay = LocalInSystemOverlay.current
     PickerFace(p[TimeButtonMembers.Label].orEmpty(), p.getOr(TimeButtonMembers.Enabled, true),
-        ctx, m) { native -> platform = native && hasPlatformPickers; show = true }
+        ctx, m) { native -> platform = !inOverlay && native && hasPlatformPickers; show = true }
     if (show && platform) {
         val (h, min) = remember { parseHm(p[TimeButtonMembers.Value].orEmpty()) }
         PlatformTimeDialog(
@@ -1403,7 +1429,26 @@ internal fun RenderTimeButton(node: JsonObject, ctx: RenderCtx, m: Modifier) {
         val dismiss: @Composable () -> Unit = {
             TextButton(onClick = { show = false }) { Text("Cancel") }
         }
-        if (p[TimeButtonMembers.DisplayMode]?.wire.orEmpty() == "switchable") {
+        if (inOverlay) {
+            androidx.compose.material3.Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                tonalElevation = 4.dp,
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    if (p[TimeButtonMembers.DisplayMode]?.wire.orEmpty() == "input")
+                        TimeInput(state = state)
+                    else TimePicker(state = state)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        dismiss()
+                        confirm()
+                    }
+                }
+            }
+        } else if (p[TimeButtonMembers.DisplayMode]?.wire.orEmpty() == "switchable") {
             // The mid-dialog flip is the whole member: TimePickerDialog owns
             // the Title(displayMode) and the toggle affordance itself.
             var mode by remember { mutableStateOf(TimePickerDisplayMode.Picker) }

@@ -16,7 +16,7 @@ import org.junit.Test
 class MaterialTypedReadsTest {
     private val converted = listOf(
         "Attributes.kt", "ChromeBack.kt", "Chronometer.kt", "ContentNodes.kt", "InputNodes.kt", "LayoutNodes.kt",
-        "MaterialComponents.kt", "Renderer.kt", "RetainedPresentationTracker.kt",
+        "MaterialComponents.kt", "MaterialFormControls.kt", "Renderer.kt", "RetainedPresentationTracker.kt",
         "VisualizationNodes.kt",
     )
     private val remaining = emptyList<String>()

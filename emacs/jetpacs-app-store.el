@@ -273,14 +273,18 @@ catalog or staged app, and this resolves it against what is available now."
 ;; below (hand comments do not survive that).
 
 (setq jetpacs-app-store-installed '(%s))
+(setq jetpacs-apps-default-app %S)
 ")
 
-(defun jetpacs-app-store--persist ()
+(defun jetpacs-app-store--persist (&optional _default-app)
   (let ((coding-system-for-write 'utf-8))
     (write-region (format jetpacs-app-store--template
                           (mapconcat (lambda (b) (format "%S" b))
-                                     jetpacs-app-store-installed " "))
+                                     jetpacs-app-store-installed " ")
+                          jetpacs-apps-default-app)
                   nil jetpacs-app-store-file nil 'silent)))
+
+(setq jetpacs-apps-persist-default-function #'jetpacs-app-store--persist)
 
 (defun jetpacs-app-store--activate-packaged (entry)
   "Load and register trusted packaged app ENTRY.
@@ -335,7 +339,17 @@ in `jetpacs-app-store-packaged-apps') boots under its name now."
                  (expand-file-name name (jetpacs-app-store--adopt-dir))))
             (load adopted nil 'nomessage)))
       (error (message "jetpacs-app-store: %s failed to load: %s"
-                      name (error-message-string err))))))
+                      name (error-message-string err)))))
+  ;; Seed the user's persisted default launch app for `jetpacs-ready-landing'
+  ;; unless personal overrides (`user.el') already seeded an explicit choice.
+  (when (and (null jetpacs-apps--current)
+             (stringp jetpacs-apps-default-app))
+    (if-let* ((entry (assoc jetpacs-apps-default-app jetpacs-apps--registry)))
+        (let* ((dests (jetpacs-apps-destinations jetpacs-apps-default-app))
+               (home-route (jetpacs-apps--resolved-home-route entry dests)))
+          (ignore-errors
+            (jetpacs-apps-seed-current jetpacs-apps-default-app home-route)))
+      (setq jetpacs-apps-default-app nil))))
 
 ;;;; Install / uninstall
 
@@ -369,16 +383,29 @@ in `jetpacs-app-store-packaged-apps') boots under its name now."
            (ignore-errors (funcall unregister))))
        (signal (car err) (cdr err))))))
 
+(defun jetpacs-app-store--forget (name)
+  "Persist NAME's removal before changing the live installed-app list.
+A failed write leaves the old list intact, so Disable and Uninstall can
+be retried without losing the app's enabled or installed status."
+  (let ((remaining (remove name jetpacs-app-store-installed)))
+    (let ((jetpacs-app-store-installed remaining))
+      (jetpacs-app-store--persist))
+    (setq jetpacs-app-store-installed remaining)))
+
 (defun jetpacs-app-store--disable-packaged (entry)
   "Persist packaged ENTRY as disabled and tear down its live registration.
 Return non-nil when the live app is also inactive.  The durable choice is
 written first, so even imperfect Elisp teardown cannot reactivate it next
 boot."
-  (let ((name (plist-get entry :name))
-        (unregister (plist-get entry :unregister)))
-    (setq jetpacs-app-store-installed
-          (delete name jetpacs-app-store-installed))
-    (jetpacs-app-store--persist)
+  (let* ((name (plist-get entry :name))
+         (app-id (plist-get entry :app-id))
+         (was-default (and app-id (equal app-id jetpacs-apps-default-app)))
+         (unregister (plist-get entry :unregister)))
+    (let ((jetpacs-apps-default-app
+           (if was-default nil jetpacs-apps-default-app)))
+      (jetpacs-app-store--forget name))
+    (when was-default
+      (setq jetpacs-apps-default-app nil))
     (condition-case err
         (progn
           (when (and (symbolp unregister) (fboundp unregister))
@@ -391,9 +418,7 @@ boot."
 
 (defun jetpacs-app-store--uninstall (name)
   "Unrecord NAME, delete its adopted copies, unload what elisp can."
-  (setq jetpacs-app-store-installed
-        (delete name jetpacs-app-store-installed))
-  (jetpacs-app-store--persist)
+  (jetpacs-app-store--forget name)
   (let ((dest (expand-file-name name (jetpacs-app-store--adopt-dir))))
     (ignore-errors (delete-file dest))
     (ignore-errors (delete-file (concat dest "c"))))
@@ -417,11 +442,17 @@ boot."
          (if packaged
              ;; Packaged source belongs to the APK, so the honest inverse is
              ;; Disable: unregister live and stop activating it at boot.
-             (jetpacs-icon-button
-              "power_settings_new"
-              (jetpacs-action "apps.disable" :args `(:bundle ,name)
-                              :when-offline "drop")
-              :content-description (format "Disable %s" label))
+             (let* ((app-id (plist-get entry :app-id))
+                    (reg (and app-id (assoc app-id jetpacs-apps--registry)))
+                    (surface (and reg (jetpacs-apps--home-surface-id reg))))
+               (jetpacs-icon-button
+                "power_settings_new"
+                (jetpacs-action
+                 "apps.disable"
+                 :args (append (list :bundle name)
+                               (and surface (list :surface surface)))
+                 :when-offline "drop")
+                :content-description (format "Disable %s" label)))
            ;; Side-loaded rows carry the whole lifecycle: edit the adopted
            ;; source, or uninstall (launching lives on the Running rows —
            ;; a bundle that registered an app via `jetpacs-defapp').
@@ -465,13 +496,35 @@ boot."
          (mapcar (lambda (fn) (ignore-errors (funcall fn entry)))
                  jetpacs-app-store-row-trailing-functions)))
 
+(defun jetpacs-app-store--startup-row ()
+  "Summary row for the configured default launch app when apps are running."
+  (let* ((default-entry (and (stringp jetpacs-apps-default-app)
+                             (assoc jetpacs-apps-default-app
+                                    jetpacs-apps--registry)))
+         (default-label (and default-entry
+                             (plist-get (cdr default-entry) :label))))
+    (jetpacs-chrome-row
+     "Default launch app"
+     :subtitle (if default-label
+                   (format "Opens %s on startup" default-label)
+                 "Jetpacs (Eval) · tap ★ on a running app to set")
+     :icon "rocket_launch"
+     :trailing (when default-entry
+                 (jetpacs-button
+                  "Reset"
+                  (jetpacs-action "apps.default.set"
+                                  :args '(:app "" :surface "app:hub")
+                                  :when-offline "drop")
+                  :variant "text"))
+     :key "apps-default-launch")))
+
 (defun jetpacs-app-store--view ()
   "The combined Apps view (owner decision 2026-08-06 pass 2):
 installing, removing, editing, and launching in one screen.  Running =
-Tier 1 apps registered via `jetpacs-defapp' (tap to launch); Installed
-= enabled packaged apps (disable) plus adopted bundles (edit/uninstall);
-Available = disabled packaged apps plus staged bundles (enable/install,
-behind the consent gate)."
+Tier 1 apps registered via `jetpacs-defapp' (tap to launch, star to set
+as default at startup); Installed = enabled packaged apps (disable) plus
+adopted bundles (edit/uninstall); Available = disabled packaged apps plus
+staged bundles (enable/install, behind the consent gate)."
   (or (jetpacs-apps-unavailable-view)
       (let* ((entries (jetpacs-app-store--scan))
              (installed (cl-remove-if-not
@@ -483,9 +536,11 @@ behind the consent gate)."
          (apply #'jetpacs-lazy-column
                 (append
                  (when jetpacs-apps--registry
-                   (cons (jetpacs-section-header "Running")
-                         (mapcar #'jetpacs-apps--card
-                                 jetpacs-apps--registry)))
+                   (append
+                    (list (jetpacs-app-store--startup-row)
+                          (jetpacs-section-header "Running"))
+                    (mapcar #'jetpacs-apps--card
+                            jetpacs-apps--registry)))
                  (when installed
                    (cons (jetpacs-section-header "Installed")
                          (mapcar #'jetpacs-app-store--row installed)))

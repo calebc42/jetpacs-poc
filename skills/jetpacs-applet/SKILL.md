@@ -68,7 +68,7 @@ Every core node is built by its `jetpacs-*` constructor; member types are the co
 - flow_row: { children: node-array, spacing?: dp, run_spacing?: dp, align?: enum[top|center|bottom], arrange?: enum[start|center|end|space_between|space_around|space_evenly] } - A flow row whose children wrap to later runs (SPEC §17.3). [accepts children] [elisp: jetpacs-flow-row (&rest args)]
 - box: { children: node-array, alignment?: enum[top_start|top_center|top_end|center_start|center|center_end|bottom_start|bottom_center|bottom_end], on_tap?: action, on_long_tap?: action } - A box (z-stack, back-to-front) of child nodes (SPEC §17.3). [accepts children] [events: on_tap, on_long_tap] [elisp: jetpacs-box (&rest args)]
 - surface: { children: node-array, color?: color, shape?: enum[rounded|rounded_small|circle|square|slanted|arch|fan|arrow|semi_circle|oval|pill|triangle|diamond|clam_shell|pentagon|gem|sunny|very_sunny|cookie_4_sided|cookie_6_sided|cookie_7_sided|cookie_9_sided|cookie_12_sided|ghostish|clover_4_leaf|clover_8_leaf|burst|soft_burst|boom|soft_boom|flower|puffy|puffy_diamond|pixel_circle|pixel_triangle|bun|heart], elevation?: dp, shadow_elevation?: dp } - A visual surface container (SPEC §17.3; distinct from a protocol Surface). [accepts children] [elisp: jetpacs-surface (&rest args)]
-- lazy_column: { children: node-array, spacing?: dp, content_padding?: dp } - A lazily-composed vertical list preserving array order (SPEC §17.3). [accepts children] [elisp: jetpacs-lazy-column (&rest args)]
+- lazy_column: { children: node-array, spacing?: dp, content_padding?: dp, on_start_reached?: action, on_end_reached?: action } - A lazily-composed vertical list preserving array order (SPEC §17.3). [accepts children] [events: on_start_reached, on_end_reached] [elisp: jetpacs-lazy-column (&rest args)]
 - variant_host: { id: identifier, value: identifier, variants: variant-array } - A stateful retained host selecting VALUE from ordered VARIANTS. [elisp: jetpacs-variant-host (id value variants)]
 - spacer: {  } - A spacer node (SPEC §17.3), sized by WIDTH/HEIGHT/WEIGHT. [elisp: jetpacs-spacer (&key width height weight)]
 - divider: { color?: color, thickness?: dp } - A divider node (SPEC §17.3). [elisp: jetpacs-divider (&key color thickness)]
@@ -105,9 +105,9 @@ Every core node is built by its `jetpacs-*` constructor; member types are the co
 - button_group: { items: button-group-item-array, overflow_icon?: identifier } - M3's ButtonGroup over ITEMS from `jetpacs-button-group-item' (SPEC §17.3). [elisp: jetpacs-button-group (items &key overflow-icon)]
 - lazy_grid: { children: node-array, columns?: positive-integer, min_item_width?: dp, reverse?: boolean, spacing?: dp, content_padding?: dp } - A LazyVerticalGrid over its CHILDREN, order preserved (SPEC §17.3). [accepts children] [elisp: jetpacs-lazy-grid (&rest args)]
 
-## Nodes (jetpacs.material3, 7) - Jetpacs' Material 3 design implementation for Jetpacs Compose nodes.
+## Nodes (jetpacs.material3, 11) - Jetpacs' Material 3 design implementation for Jetpacs Compose nodes.
 
-Manifest `renderer-extensions/jetpacs-material3.json`, schema sha256 fd3d77dc87d012ff027159fc9943a8e536e7677c0e697af340db7f29148fc76e. A node travels only to a target whose profile advertises both the node type and the extension.
+Manifest `renderer-extensions/jetpacs-material3.json`, schema sha256 864ae1d94a35ef97daba7f511135464977e2f7e0ab19c62d1a5babf110af6ea8. A node travels only to a target whose profile advertises both the node type and the extension.
 
 - material3.assist_chip: { label: text, enabled?: boolean, icon?: identifier, on_tap?: action, variant?: enum[flat|elevated|suggestion|elevated_suggestion] } - A compact Material assist chip with a label, an optional icon and tap action. [targets: app, dialog] [events: on_tap] [elisp: jetpacs-material3-assist-chip (label &key on-tap icon variant enabled)]
   - label: The chip text.
@@ -150,20 +150,66 @@ Manifest `renderer-extensions/jetpacs-material3.json`, schema sha256 fd3d77dc87d
   - menu_icon: The menu toggle's collapsed glyph.
   - size: The icon-only container size; omitted is the standard FAB.
   - example (golden): `{"collapse_on_scroll":true,"color":"primary","icon":"add","label":"Capture","menu":[{"icon":"add_task","label":"New task","on_tap":{"action":"note.task"}}],"on_tap":{"action":"note.capture"},"t":"material3.fab"}`
-- material3.chronometer: { base_ms: number(0..253402300799999), color?: identifier, content_description?: text, count_down?: boolean, style?: enum[caption|body|title|headline|mono] } - A running timer the Companion ticks on its own: elapsed time since base_ms, or time left until it when counting down. No traffic per tick. [targets: app, dialog] [elisp: jetpacs-material3-chronometer (base &key count-down style color content-description)]
+- material3.chronometer: { base_ms: number(0..253402300799999), color?: identifier, content_description?: text, count_down?: boolean, duration_ms?: number(1..253402300799999), label?: text, paused_ms?: number(0..253402300799999), ring?: boolean, style?: enum[caption|body|title|headline|display|mono] } - A running timer the Companion ticks on its own: elapsed time since base_ms, or time left until it when counting down. No traffic per tick. [targets: app, dialog] [elisp: jetpacs-material3-chronometer (base &key count-down style color content-description duration-ms paused-ms ring label)]
   - base_ms: Epoch milliseconds: the start for an elapsed timer, the end for a countdown.
   - color: A color role or #hex, as text takes; on_surface when absent.
   - content_description: Spoken prefix before the time, for example Elapsed.
   - count_down: Count down to base_ms instead of up from it; stops at zero.
-  - style: Text style; body when absent.
+  - duration_ms: Total interval duration in milliseconds for live progress ring rendering.
+  - label: Optional subtitle or phase label shown beneath the digits.
+  - paused_ms: Frozen span in milliseconds displayed while paused instead of live ticking.
+  - ring: Draw a circular Material 3 progress dial around the chronometer.
+  - style: Text style; body when absent, display for hero timers.
   - example (golden): `{"base_ms":1761690600000,"color":"success","content_description":"Elapsed","style":"title","t":"material3.chronometer"}`
+- material3.stepper: { id: identifier, value: number(-1000000000..1000000000), enabled?: boolean, is_error?: boolean, label?: text, max?: number(-1000000000..1000000000), min?: number(-1000000000..1000000000), on_change?: action, step?: number(0.001..1000000), supporting_text?: text, unit?: string(0..64) } - A stateful Material 3 numeric stepper with decrement/increment buttons, optional unit suffix, range clamping, and inline error feedback. [targets: app, dialog] [events: on_change] [elisp: jetpacs-material3-stepper (id value &key min max step label unit supporting-text is-error on-change enabled)]
+  - id: The stateful node id.
+  - value: The published numeric value.
+  - is_error: Marks the control and supporting text with error styling.
+  - label: Field label shown beside or above the stepper.
+  - max: Upper inclusive bound.
+  - min: Lower inclusive bound.
+  - on_change: Dispatched with the next numeric value injected as args.value.
+  - step: Increment/decrement step; 1 when absent.
+  - supporting_text: Helper or validation message shown below the control.
+  - unit: Optional unit suffix shown beside the number.
+  - example (golden): `{"id":"focus_min","label":"Focus","max":240,"min":1,"step":5,"t":"material3.stepper","unit":"min","value":25}`
+- material3.rating_bar: { id: identifier, value: number(0..10), allow_half?: boolean, allow_zero?: boolean, enabled?: boolean, icon?: identifier, is_error?: boolean, label?: text, max?: integer(1..10), on_change?: action, supporting_text?: text } - A stateful Material 3 interactive glyph rating bar supporting 1..10 steps, optional half-steps, and zero clearing. [targets: app, dialog] [events: on_change] [elisp: jetpacs-material3-rating-bar (id value &key max allow-half allow-zero icon label supporting-text is-error on-change enabled)]
+  - id: The stateful node id.
+  - value: The published rating value.
+  - allow_half: Allow 0.5 increments instead of whole integers.
+  - allow_zero: Allow tapping the active rating again or Clear to set 0.
+  - icon: Material icon identifier for filled glyphs; star when absent.
+  - label: Field label shown above the rating glyphs.
+  - max: Number of rating glyphs; 5 when absent.
+  - on_change: Dispatched with the next numeric rating injected as args.value.
+  - example (golden): `{"allow_half":true,"allow_zero":true,"id":"game_rating","label":"Rating","max":10,"t":"material3.rating_bar","value":8.5}`
+- material3.chip_input: { id: identifier, values: array<chip-value>(0..256), allow_add?: boolean, enabled?: boolean, hint?: text, is_error?: boolean, label?: text, on_change?: action, options?: array<chip-option>(0..256), single_select?: boolean, supporting_text?: text } - A stateful multi-token chip selector and tag/value entry field. [targets: app, dialog] [events: on_change] [elisp: jetpacs-material3-chip-input (id values &key options allow-add single-select label hint supporting-text is-error on-change enabled)]
+  - id: The stateful node id.
+  - values: The ordered selected string tokens.
+  - allow_add: Allow typing and adding custom tokens not in options.
+  - hint: Placeholder text for the add-token field.
+  - on_change: Dispatched with the updated string array injected as args.value.
+  - options: Curated suggestion chips with optional icons and colors.
+  - single_select: Keep at most one selected token in values.
+  - example (golden): `{"allow_add":true,"hint":"Add platform","id":"platforms","label":"Platforms","options":[{"icon":"sports_esports","label":"Steam Deck","value":"Steam Deck"},{"label":"Switch","value":"Switch"}],"t":"material3.chip_input","values":["Steam Deck"]}`
+- material3.color_swatches: { id: identifier, swatches: array<swatch-item>(1..64), value: string(0..128), allow_clear?: boolean, enabled?: boolean, is_error?: boolean, label?: text, on_change?: action, supporting_text?: text } - A stateful Material 3 color-swatch selector over named palette entries. [targets: app, dialog] [events: on_change] [elisp: jetpacs-material3-color-swatches (id value swatches &key allow-clear label supporting-text is-error on-change enabled)]
+  - id: The stateful node id.
+  - swatches: Available color swatches.
+  - value: The selected swatch value, or empty string when cleared.
+  - allow_clear: Allow deselecting the active swatch to empty string.
+  - on_change: Dispatched with the selected swatch value injected as args.value.
+  - example (golden): `{"allow_clear":true,"id":"area_color","label":"Color","swatches":[{"color":"#2E9E5B","label":"Green","value":"green"},{"color":"#2B7DE9","label":"Blue","value":"blue"}],"t":"material3.color_swatches","value":"green"}`
 
 ### Definitions (jetpacs.material3)
 
 - bar-item: object{icon: identifier, label: text, on_tap: action, enabled?: boolean}
+- chip-option: object{value: chip-value, color?: color-token, icon?: identifier, label?: text}
+- chip-value: string(1..256)
+- color-token: string(1..64)
 - fab-item: object{icon: identifier, label: text, on_tap: action}
 - identifier: string(1..128)
 - menu-item: object{label: text, on_tap: action, enabled?: boolean, icon?: identifier}
+- swatch-item: object{color: color-token, value: identifier, label?: text}
 - text: string(0..4096)
 
 ## Nodes (jetpacs.components, 7) - Jetpacs' editor-native component design for Compose Foundation.
@@ -411,7 +457,7 @@ Apply with `jetpacs-with-attrs`. `bind`, `template` and `visible_when` need the 
 - template: node
 - visible_when: visible-when-array
 
-Features: image.https, image.data, toolbar.*, editor.candidate_kind, action.open_surface, data.template, data.insert, data.visible, menu.submenu. Capabilities: surfaces.notification, surfaces.widget, surfaces.tile, surfaces.dialog, presentation.toast, presentation.snackbar, presentation.pie-menu, theme, reminders.owner, reminders.actions, editor.sync, capabilities, triggers, offline.wake, data.model.
+Features: image.https, image.data, toolbar.*, editor.candidate_kind, action.open_surface, data.template, data.insert, data.visible, menu.submenu, surface.patch. Capabilities: surfaces.notification, surfaces.widget, surfaces.tile, surfaces.dialog, presentation.toast, presentation.snackbar, presentation.pie-menu, theme, reminders.owner, reminders.actions, editor.sync, capabilities, triggers, offline.wake, data.model.
 
 ## Actions
 

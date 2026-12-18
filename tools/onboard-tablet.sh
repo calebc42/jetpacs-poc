@@ -713,6 +713,8 @@ $payload/examples/python $payload/bootstrap" \
       "Jetpacs Component Catalog"
     stage_elisp_tree "$JETPACS_REPOSITORIES_ROOT/glasspane" \
       "$payload/emacs/apps/glasspane" "Jetpacs"
+    stage_elisp_tree "$JETPACS_REPOSITORIES_ROOT/vulpea-para" \
+      "$payload/emacs/apps/vulpea-para" "Vulpea PARA"
     # Mirrors the Companion's StageOnboardingAssets task: Bloom is the second
     # packaged applet named by emacs/apps/packaged-apps and must ship with
     # the tree, or Manage Apps offers an entry whose feature cannot load.

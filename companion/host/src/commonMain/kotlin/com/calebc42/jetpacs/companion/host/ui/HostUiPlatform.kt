@@ -64,6 +64,22 @@ interface HostUiPlatform {
     ): (() -> Unit)? = null
 
     /**
+     * The user's own SVG icons on this device, or null on a platform that
+     * keeps none; the Icons section of Jetpacs Settings composes when present.
+     */
+    val userIcons: com.calebc42.jetpacs.companion.host.icons.UserIcons? get() = null
+
+    /**
+     * Remember a launcher for the platform's multi-file SVG picker, handing
+     * the chosen `.svg` files (or an empty list on dismissal) to [onPicked].
+     * Reading files happens off the UI thread.
+     */
+    @Composable
+    fun rememberIconFilePicker(
+        onPicked: (List<com.calebc42.jetpacs.companion.host.icons.PickedIconFile>) -> Unit,
+    ): (() -> Unit)? = null
+
+    /**
      * Settings the platform owns, composed first on the Jetpacs Settings
      * screen and ending with their own divider: the bundled Android
      * engine's background running and where its notes live. The default

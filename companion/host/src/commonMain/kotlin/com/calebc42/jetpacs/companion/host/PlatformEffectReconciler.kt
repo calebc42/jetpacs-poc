@@ -80,7 +80,8 @@ class PlatformEffectReconciler(
             // crash-stranded pre-actions effects (which carried title/body but
             // no nested reminder) replayable across the upgrade.
             if (current == null) return true
-            platform.presentation.postReminder(owner, reminderId, atMs, current.payload)
+            val createdAtMs = effect.createdAtMs.takeIf { it > 0L } ?: nowMs().coerceAtLeast(0L)
+            platform.presentation.postReminder(owner, reminderId, atMs, current.payload, createdAtMs)
             true
         }
         else -> {

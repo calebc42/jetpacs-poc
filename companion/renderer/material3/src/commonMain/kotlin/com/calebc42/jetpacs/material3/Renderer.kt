@@ -17,8 +17,10 @@ import com.calebc42.ebp.renderer.model.vocabulary.generated.UniversalMembers
 import com.calebc42.ebp.renderer.model.*
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +37,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -103,6 +110,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -161,6 +172,10 @@ val LocalBodyScrollSignal =
 /** Diagnostic seam: called with a node's retained-presentation identity path each time its body runs. Null in production. */
 val LocalNodeRenderObserver =
     androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** True when composing inside an Android `TYPE_APPLICATION_OVERLAY` window without an Activity token. */
+val LocalInSystemOverlay =
+    androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** SPEC 18.1: a dialog's local state — its captured field values — and the
  * id needed to complete the outstanding request. Stateful dialog nodes are
@@ -1230,8 +1245,101 @@ internal fun RenderEditor(node: JsonObject, ctx: RenderCtx, m: Modifier) {
     // instance per annotation epoch restarted the keyboard after every
     // keystroke. The projection itself still changes through state.
     val latestTransformation = rememberUpdatedState(annotationTransformation)
+    val latestBaseSpans = rememberUpdatedState<(String) -> List<androidx.compose.ui.text.AnnotatedString.Range<androidx.compose.ui.text.SpanStyle>>> { source ->
+        if (annotations != null) {
+            annotationSpans(source, annotations.fontify, annotations.diagnostics, language, syntaxColors, diagColors)
+        } else if (language.isNotEmpty()) {
+            highlightSpans(language, source, syntaxColors)
+        } else {
+            emptyList()
+        }
+    }
+    // Rich live preview for prose (Org, Markdown): the device-wide choice,
+    // layered over the same stable transformation. It reads the caret
+    // through snapshot state, so moving between lines re-styles the field
+    // without a new transformation instance.
+    val richMode by ctx.bridge.editorRichMode.collectAsState()
+    val richCapable = com.calebc42.ebp.renderer.compose.isRichSyntax(language)
+    val rich = richCapable && richMode
+    val richStyle = rememberRichEditorStyle()
+    val latestRich = rememberUpdatedState(
+        if (rich) RichFieldStyle(language, richStyle) else null)
+    val orgFoldCapable = language.equals("org", ignoreCase = true) && !presentation.singleLine
+    val foldController = com.calebc42.ebp.renderer.compose.rememberOrgEditorFoldController(
+        enabled = orgFoldCapable,
+        editorController = controller,
+    )
+    val ellipsisSpanStyle = androidx.compose.ui.text.SpanStyle(
+        color = MaterialTheme.colorScheme.primary,
+        background = MaterialTheme.colorScheme.surfaceVariant,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+    )
+    val latestFoldController = rememberUpdatedState(foldController)
+    val latestEllipsisStyle = rememberUpdatedState(ellipsisSpanStyle)
+    val latestController = rememberUpdatedState(controller)
     val outputTransformation = remember(document) {
-        LiveAnnotationOutputTransformation { latestTransformation.value }
+        RichOutputTransformation(
+            base = LiveAnnotationOutputTransformation { latestTransformation.value },
+            rich = { latestRich.value },
+            selection = { latestController.value.state.selection },
+            baseSpans = { src -> latestBaseSpans.value(src) },
+            foldController = { latestFoldController.value },
+            ellipsisStyle = { latestEllipsisStyle.value },
+        )
+    }
+    val orgRegions = remember(orgFoldCapable, value.text) {
+        if (orgFoldCapable) com.calebc42.ebp.renderer.compose.scanOrgFoldRegions(value.text) else emptyList()
+    }
+    val foldToggle: (@Composable () -> Unit)? = if (foldController == null || orgRegions.isEmpty()) null else {
+        {
+            val foldHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .combinedClickable(
+                            onClick = { foldController.toggleAtCursor(orgRegions) },
+                            onLongClickLabel = "Fold options",
+                            onLongClick = {
+                                foldHaptic.performHapticFeedback(
+                                    androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress,
+                                )
+                                menuOpen = true
+                            },
+                        ),
+                ) {
+                    Icon(IconMap.get("unfold_less"), contentDescription = "Toggle fold")
+                }
+                androidx.compose.material3.DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Toggle drawers") },
+                        onClick = { menuOpen = false; foldController.toggleAllDrawers(orgRegions) },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Fold all headings") },
+                        onClick = { menuOpen = false; foldController.foldAllHeadings(orgRegions) },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Unfold all") },
+                        onClick = { menuOpen = false; foldController.unfoldAll(orgRegions) },
+                    )
+                }
+            }
+        }
+    }
+    val richToggle: (@Composable () -> Unit)? = if (!richCapable || presentation.singleLine) null else {
+        {
+            IconButton(onClick = { ctx.bridge.setEditorRichMode(!richMode) }) {
+                Icon(
+                    IconMap.get(if (rich) "code" else "visibility"),
+                    contentDescription = if (rich) "Show source" else "Show rich text")
+            }
+        }
     }
     val offers by ctx.bridge.completionOffers.collectAsState()
     val offer = if (wantsCompletion && binding.actionsEnabled) {
@@ -1244,237 +1352,382 @@ internal fun RenderEditor(node: JsonObject, ctx: RenderCtx, m: Modifier) {
     // like the offer views beside it.
     val candidateDocs by ctx.bridge.candidateDocuments.collectAsState()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    Column(modifier = m) {
-        // SPEC 17.7: the toolbar rail above the field. `command` is valid only
-        // for a synchronized editor (document present) in READY — the wire side
-        // enforces the session/state gate; a local editor's command no-ops.
-        presentation.toolbar?.let { items ->
-            EditorToolbar(
-                items = items,
-                enabled = binding.actionsEnabled, // §17.4: disabled/read-only inert
-                value = {
-                    TextFieldValue(
-                        value.text,
-                        TextRange(
-                            value.selectionStartUtf16,
-                            value.selectionEndUtf16,
-                        ),
-                    )
-                },
-                onValueChange = {
-                    controller.applyPresentationEdit(
-                        it.text,
-                        it.selection.start,
-                        it.selection.end,
-                    )
-                },
-                dispatch = { ctx.action(it) },
-                onCommand = { command ->
-                    // T2/LD-4: cursor is the ACTIVE selection end (where the
-                    // caret is); a backward drag has start > end and the
-                    // engine orders the pair during scalar conversion.
-                    if (document.isNotEmpty() && binding.actionsEnabled)
-                        ctx.editorCommand(document, id, command,
-                            value.selectionEndUtf16,
-                            value.selectionStartUtf16,
-                            value.selectionEndUtf16)
-                },
-                localDate = ::localDateStamp,
-                localTime = ::localTimeStamp)
+    val currentEdit = com.calebc42.ebp.wire.ToolbarEdit(
+        value.text,
+        value.selectionStartUtf16,
+        value.selectionEndUtf16,
+    )
+    val rawTopItems = presentation.toolbar?.let { filterToolbarItems(it, "top", currentEdit) }.orEmpty()
+    val hoistedSaveAction = if (onSave == null) {
+        rawTopItems.firstOrNull { item ->
+            item.stringOr("icon") == "save" &&
+                item.stringOr("label") == "Save" &&
+                item.objOrNull("on_tap") != null
         }
-        // SPEC 17.4 `on_enter`: dispatches the descriptor with the full editor
-        // value (§14.3, the same injection `on_save` uses). The IME action is
-        // gated on the member being PRESENT: an editor is multi-line by
-        // default, and ImeAction.Done replaces the soft keyboard's newline
-        // key — so a file editor that authors no `on_enter` must keep Default
-        // and its Return key. A single-line picker is still submitted by its
-        // dialog button unless it explicitly authors `on_enter`.
-        OutlinedTextField(
-            state = controller.state,
-            readOnly = readOnly,
-            enabled = enabled,
-            inputTransformation = controller.inputTransformation,
-            outputTransformation = outputTransformation,
-            lineLimits = presentation.lineLimits,
-            keyboardOptions = presentation.keyboardOptions,
-            // SPEC 17.4 (#206): the placeholder while the text is empty.
-            placeholder = presentation.hint?.let { hint -> { Text(hint) } },
-            onKeyboardAction =
-                androidx.compose.foundation.text.input.KeyboardActionHandler {
-                    binding.enter()
-                },
-            // A code editor that renders in the body font undermines every
-            // fontify run Emacs sends: alignment is half of what font-lock
-            // communicates. POC 1's editor was monospaced; this one was not.
-            textStyle = LocalTextStyle.current.copy(
-                fontFamily = LocalEbpFontFamilies.current.monospace),
-            modifier = binding.fieldModifier(Modifier.fillMaxWidth()))
-        // SPEC 19.5: the doc line, between the field and the keyboard. A
-        // diagnostic under the caret WINS — a user who moved onto a squiggle
-        // is asking what is wrong there — and eldoc answers otherwise. Shown
-        // only for a collapsed caret, because a selection drag is not a
-        // question about a position. A plain row rather than a popup, for the
-        // reason the completion rows below record.
-        if (document.isNotEmpty() &&
-            value.selectionStartUtf16 == value.selectionEndUtf16
-        ) {
-            val caretDiag = com.calebc42.ebp.renderer.model.diagnosticAt(
-                annotations?.diagnostics,
-                value.text,
-                value.selectionStartUtf16,
-            )
-            val eldoc = currentEldoc(annotations?.eldoc, editorMirror, value.text)
-                ?.text
-                ?.takeIf { it.isNotEmpty() }
-            if (caretDiag != null || eldoc != null) {
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    if (caretDiag != null) {
-                        Text("●",
-                            color = diagColors.forSeverity(caretDiag.severity),
-                            style = MaterialTheme.typography.labelSmall)
-                        Spacer(Modifier.width(6.dp))
-                        Text(caretDiag.message,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    } else {
-                        Text(eldoc!!,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = LocalEbpFontFamilies.current.monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-        // SPEC 17.4 `on_save`: the save affordance for a value+on_save
-        // editor — dispatches the descriptor with the LIVE text injected
-        // as `value` (§14.3, the same injection as text_input's
-        // on_submit). Missing from the first shipped renderer: the
-        // member was in the contract, the validator, and the elisp
-        // goldens, and no chrome ever dispatched it — found by the JA-6
-        // device gate when a hardware save had nothing to tap.
-        if (onSave != null) {
-            Row(modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End) {
-                IconButton(
-                    onClick = { binding.save() },
-                    // §17.4: a read-only or disabled editor MUST NOT
-                    // dispatch — same rule the commit path pins.
-                    enabled = binding.actionsEnabled) {
-                    Icon(IconMap.get("save"), contentDescription = "Save")
-                }
-            }
-        }
-        // SPEC 19.3 (JC-4b): the candidate list. Plain rows rather than a
-        // floating DropdownMenu: this must work inside a dialog whose host
-        // container scrolls, and a popup anchored to a field inside a
-        // scrolling column drifts away from it.
-        // Amendment #171: display narrowing SHOULD match the emission
-        // predicate - showing what cannot be accepted is a lie of
-        // presentation, and so is hiding what CAN be: a pristine offer is
-        // the base path (no predicate at emission - Emacs tables are not
-        // prefix engines), so it displays unfiltered. The emit-time
-        // re-proof in the engine remains the normative gate either way.
-        // The view is OBSERVED state the bridge publishes after each
-        // tracker mutation - never a synchronous engine read from the
-        // composition (the monitor is held across socket writes).
-        val offerView = if (offer != null && document.isNotEmpty())
-            offerViewMap[document to id] else null
-        if (offer != null && offerView != null) {
-            // R5: rows keep their WIRE index through filter + take —
-            // list position == wire position holds because the engine
-            // discards invalid replies whole — so a long-press names the
-            // candidate Emacs retained at that index, never the row's
-            // screen slot after narrowing shifted it.
-            val visible = narrowedCompletionCandidates(
-                offer.candidates, offerView.active, offerView.extendedPrefix,
-                offerView.ext, ctx.bridge.completionNarrowing)
-                .take(MAX_VISIBLE_COMPLETIONS)
-            visible.forEach { (wireIndex, cand) ->
-                Row(
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = {
-                                ctx.bridge.selectEditorCompletion(
-                                    document, id, cand.label, cand.insert)
-                            },
-                            // R5 (amendment #172): docs for the row, on
-                            // demand — the method exists to be lazy. The
-                            // haptic is the EditorToolbar/LayoutNodes
-                            // precedent; the label is the affordance's
-                            // whole TalkBack surface. A drag cancels the
-                            // press, so scroll and long-press coexist.
-                            onLongClickLabel = "Show documentation",
-                            onLongClick = {
-                                haptic.performHapticFeedback(
-                                    androidx.compose.ui.hapticfeedback
-                                        .HapticFeedbackType.LongPress)
-                                ctx.bridge.requestCandidateDocument(
-                                    document, id, wireIndex, offer.epoch)
-                            })
-                        .padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    // Amendment #169: the kind icon, through an EXPLICIT map -
-                    // IconMap.get answers unknowns with a placeholder, and the
-                    // SPEC's degrade for an unrecognized kind is NO decoration.
-                    completionKindIcon(cand.kind)?.let { iconName ->
-                        Icon(IconMap.get(iconName), contentDescription = cand.kind,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(cand.label, style = MaterialTheme.typography.bodyMedium)
-                    cand.annotation?.let {
-                        Spacer(Modifier.width(8.dp))
-                        Text(it, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            // R5 (amendment #172): the doc panel — local chrome in the
-            // eldoc-row idiom, never a floating popup (the rows' own
-            // rationale above). THREE show conditions, all required: the
-            // published doc belongs to THIS offer (epoch — a stale fetch
-            // or a fresh offer must not pair), its row is still in the
-            // VISIBLE narrowed set (an offer survives a qualifying
-            // extension without a new epoch, so narrowing can drop the
-            // documented row while the doc stays published — showing it
-            // then is the lie of presentation the narrowing rationale
-            // forbids), and it is non-empty (the eldoc row's own takeIf
-            // guard: "" is the universal degradation arm — every picker
-            // candidate, timeout, and failure — not a rare case).
-            // Rendered verbatim per §16.4: raw markdown punctuation from
-            // a markdown-mode-less device Emacs displays as typed.
-            val doc = candidateDocs[document to id]
-            if (doc != null && candidateDocumentVisible(doc, offer.epoch,
-                    visible.map { it.index })) {
-                Text(doc.text,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = LocalEbpFontFamilies.current.monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // ~8 bodySmall lines (16sp line height), bounded:
-                        // a frame budget, not a reading pane — SPEC 19.3
-                        // caps the doc itself at 16384 octets.
-                        .heightIn(max = 128.dp)
-                        // Keyed on the documented row (R5 review): a
-                        // plain rememberScrollState survives doc
-                        // replacement, rendering a fresh candidate's
-                        // doc pre-scrolled to the previous one's offset.
-                        .verticalScroll(remember(doc.index, doc.epoch) {
-                            androidx.compose.foundation.ScrollState(0)
-                        })
-                        .padding(horizontal = 12.dp, vertical = 4.dp))
+    } else {
+        null
+    }
+    val topItems = if (hoistedSaveAction != null) {
+        rawTopItems.filterNot { it === hoistedSaveAction }
+    } else {
+        rawTopItems
+    }
+    val bottomItems = presentation.toolbar?.let { filterToolbarItems(it, "bottom", currentEdit) }.orEmpty()
+    val imeVisible = androidx.compose.foundation.layout.WindowInsets.ime
+        .getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    var keyboardBarPinned by remember { mutableStateOf(false) }
+    val showKeyboardToggle = !imeVisible && bottomItems.isNotEmpty()
+    val showBottomBar = bottomItems.isNotEmpty() && (imeVisible || keyboardBarPinned)
+    val hasAuthoredToolbar = presentation.toolbar != null
+    val showUndoRedo = hasAuthoredToolbar && !presentation.readOnly && !presentation.singleLine
+    val showToolbarSave = hasAuthoredToolbar && (onSave != null || hoistedSaveAction != null)
+    val showTrailing = showKeyboardToggle || showToolbarSave || foldToggle != null || richToggle != null
+    val showTopBar = topItems.isNotEmpty() || showUndoRedo || showTrailing
+
+    val authoredValue = p[EditorMembers.Value].orEmpty()
+    val serverDirty = (hoistedSaveAction
+        ?.objOrNull("on_tap")
+        ?.objOrNull("args")
+        ?.get("dirty") as? kotlinx.serialization.json.JsonPrimitive)
+        ?.let { !it.isString && it.content == "true" } == true
+    var cleanBaselineText by remember(id, document) {
+        mutableStateOf(if (serverDirty) null else authoredValue)
+    }
+    var lastObservedAuthored by remember(id, document) { mutableStateOf(authoredValue) }
+    var lastObservedServerDirty by remember(id, document) { mutableStateOf(serverDirty) }
+    if (authoredValue != lastObservedAuthored || serverDirty != lastObservedServerDirty) {
+        lastObservedAuthored = authoredValue
+        lastObservedServerDirty = serverDirty
+        cleanBaselineText = if (serverDirty) null else authoredValue
+    }
+    val isDirty = !presentation.readOnly && (cleanBaselineText == null || value.text != cleanBaselineText)
+
+    val triggerSave: () -> Unit = {
+        if (binding.prepareAction()) {
+            val tap = hoistedSaveAction?.objOrNull("on_tap")
+            if (tap != null) {
+                ctx.action(tap)
+            } else if (binding.save() == ActionHandoff.HandedOff) {
+                cleanBaselineText = controller.snapshot().text
             }
         }
     }
+
+    val readFieldValue: () -> TextFieldValue = {
+        val snap = controller.snapshot()
+        TextFieldValue(
+            snap.text,
+            TextRange(snap.selectionStartUtf16, snap.selectionEndUtf16),
+        )
+    }
+    val writeFieldValue: (TextFieldValue) -> Unit = {
+        controller.applyPresentationEdit(
+            it.text,
+            it.selection.start,
+            it.selection.end,
+        )
+    }
+    val runToolbarCommand: (String) -> Unit = { command ->
+        if (document.isNotEmpty() && binding.prepareAction()) {
+            val snap = controller.snapshot()
+            ctx.editorCommand(
+                document, id, command,
+                snap.selectionEndUtf16,
+                snap.selectionStartUtf16,
+                snap.selectionEndUtf16,
+            )
+        }
+    }
+
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier = m) {
+        val boundedHeight = constraints.hasBoundedHeight && !presentation.singleLine
+        val fillHeight = boundedHeight && (constraints.minHeight > 0 || bottomItems.isNotEmpty())
+        Column(modifier = if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            if (showTopBar) {
+                EditorToolbar(
+                    items = topItems,
+                    leading = if (!showUndoRedo) null else {
+                        {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { controller.undo() },
+                                    enabled = binding.actionsEnabled && controller.canUndo,
+                                ) {
+                                    Icon(IconMap.get("undo"), contentDescription = "Undo")
+                                }
+                                IconButton(
+                                    onClick = { controller.redo() },
+                                    enabled = binding.actionsEnabled && controller.canRedo,
+                                ) {
+                                    Icon(IconMap.get("redo"), contentDescription = "Redo")
+                                }
+                            }
+                        }
+                    },
+                    trailing = if (!showTrailing) null else {
+                        {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (showKeyboardToggle) {
+                                    IconButton(
+                                        onClick = { keyboardBarPinned = !keyboardBarPinned },
+                                        enabled = enabled,
+                                    ) {
+                                        Icon(
+                                            IconMap.get(if (keyboardBarPinned) "keyboard_hide" else "keyboard"),
+                                            contentDescription = if (keyboardBarPinned) "Hide formatting bar" else "Show formatting bar",
+                                        )
+                                    }
+                                }
+                                foldToggle?.invoke()
+                                richToggle?.invoke()
+                                if (showToolbarSave) {
+                                    MaterialEditorSaveButton(
+                                        enabled = binding.actionsEnabled,
+                                        isDirty = isDirty,
+                                        onClick = triggerSave,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    enabled = binding.actionsEnabled,
+                    value = readFieldValue,
+                    onValueChange = writeFieldValue,
+                    dispatch = {
+                        if (binding.prepareAction()) ctx.action(it)
+                    },
+                    onCommand = runToolbarCommand,
+                    localDate = ::localDateStamp,
+                    localTime = ::localTimeStamp)
+            }
+            val fieldWeightModifier = if (boundedHeight) {
+                Modifier.weight(1f, fill = fillHeight)
+            } else {
+                Modifier
+            }
+            OutlinedTextField(
+                state = controller.state,
+                readOnly = readOnly,
+                enabled = enabled,
+                inputTransformation = controller.inputTransformation,
+                outputTransformation = outputTransformation,
+                lineLimits = presentation.lineLimits,
+                keyboardOptions = presentation.keyboardOptions,
+                // SPEC 17.4 (#206): the placeholder while the text is empty.
+                placeholder = presentation.hint?.let { hint -> { Text(hint) } },
+                onKeyboardAction =
+                    androidx.compose.foundation.text.input.KeyboardActionHandler {
+                        binding.enter()
+                    },
+                textStyle = LocalTextStyle.current.let { base ->
+                    if (rich) base.copy(fontFamily = LocalEbpFontFamilies.current.body ?: base.fontFamily)
+                    else base.copy(fontFamily = LocalEbpFontFamilies.current.monospace)
+                },
+                modifier = binding.fieldModifier(fieldWeightModifier.fillMaxWidth()))
+            // SPEC 19.5: the doc line, between the field and the keyboard.
+            if (document.isNotEmpty() &&
+                value.selectionStartUtf16 == value.selectionEndUtf16
+            ) {
+                val caretDiag = com.calebc42.ebp.renderer.model.diagnosticAt(
+                    annotations?.diagnostics,
+                    value.text,
+                    value.selectionStartUtf16,
+                )
+                val eldoc = currentEldoc(annotations?.eldoc, editorMirror, value.text)
+                    ?.text
+                    ?.takeIf { it.isNotEmpty() }
+                if (caretDiag != null || eldoc != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        if (caretDiag != null) {
+                            Text("●",
+                                color = diagColors.forSeverity(caretDiag.severity),
+                                style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.width(6.dp))
+                            Text(caretDiag.message,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        } else {
+                            Text(eldoc!!,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = LocalEbpFontFamilies.current.monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            val blockingStatus = materialEditorBlockingStatusText(
+                phase = binding.syncPhase,
+                byteLimitExceededCount = controller.byteLimitExceededCount,
+                maxEditorBytes = if (document.isEmpty()) ctx.bridge.maxFieldBytes else ctx.bridge.maxEditorBytes,
+            )
+            if (blockingStatus != null) {
+                Text(
+                    text = blockingStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (binding.syncPhase == EditorSyncPhase.OFFLINE_READ_ONLY ||
+                        controller.byteLimitExceededCount > 0
+                    ) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            if (!hasAuthoredToolbar && onSave != null) {
+                Row(modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End) {
+                    MaterialEditorSaveButton(
+                        enabled = binding.actionsEnabled,
+                        isDirty = isDirty,
+                        onClick = triggerSave,
+                    )
+                }
+            }
+            val offerView = if (offer != null && document.isNotEmpty())
+                offerViewMap[document to id] else null
+            if (offer != null && offerView != null) {
+                val visible = narrowedCompletionCandidates(
+                    offer.candidates, offerView.active, offerView.extendedPrefix,
+                    offerView.ext, ctx.bridge.completionNarrowing)
+                    .take(MAX_VISIBLE_COMPLETIONS)
+                visible.forEach { (wireIndex, cand) ->
+                    Row(
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    ctx.bridge.selectEditorCompletion(
+                                        document, id, cand.label, cand.insert)
+                                },
+                                onLongClickLabel = "Show documentation",
+                                onLongClick = {
+                                    haptic.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback
+                                            .HapticFeedbackType.LongPress)
+                                    ctx.bridge.requestCandidateDocument(
+                                        document, id, wireIndex, offer.epoch)
+                                })
+                            .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        completionKindIcon(cand.kind)?.let { iconName ->
+                            Icon(IconMap.get(iconName), contentDescription = cand.kind,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(cand.label, style = MaterialTheme.typography.bodyMedium)
+                        cand.annotation?.let {
+                            Spacer(Modifier.width(8.dp))
+                            Text(it, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                val doc = candidateDocs[document to id]
+                if (doc != null && candidateDocumentVisible(doc, offer.epoch,
+                        visible.map { it.index })) {
+                    Text(doc.text,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = LocalEbpFontFamilies.current.monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 128.dp)
+                            .verticalScroll(remember(doc.index, doc.epoch) {
+                                androidx.compose.foundation.ScrollState(0)
+                            })
+                            .padding(horizontal = 12.dp, vertical = 4.dp))
+                }
+            }
+            if (showBottomBar) {
+                EditorToolbar(
+                    items = bottomItems,
+                    enabled = binding.actionsEnabled,
+                    value = readFieldValue,
+                    onValueChange = writeFieldValue,
+                    dispatch = {
+                        if (binding.prepareAction()) ctx.action(it)
+                    },
+                    onCommand = runToolbarCommand,
+                    localDate = ::localDateStamp,
+                    localTime = ::localTimeStamp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaterialEditorSaveButton(
+    enabled: Boolean,
+    isDirty: Boolean,
+    onClick: () -> Unit,
+) {
+    val stateLabel = if (isDirty) "Unsaved changes" else "Saved"
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.semantics {
+            stateDescription = stateLabel
+        },
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Icon(
+                IconMap.get("save"),
+                contentDescription = "Save",
+                tint = if (isDirty && enabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    androidx.compose.material3.LocalContentColor.current
+                },
+            )
+            if (isDirty) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(
+                            color = if (enabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                            shape = CircleShape,
+                        ),
+                )
+            }
+        }
+    }
+}
+
+/** Non-routine blocking sync or byte-limit status copy; null during READY and COMPOSING to prevent typing layout jitter. */
+internal fun materialEditorBlockingStatusText(
+    phase: EditorSyncPhase?,
+    byteLimitExceededCount: Int,
+    maxEditorBytes: Int,
+): String? {
+    val phaseText = when (phase) {
+        EditorSyncPhase.OPENING -> "Opening synchronized editor…"
+        EditorSyncPhase.AWAITING_RECONCILIATION -> "Reconciling with Emacs…"
+        EditorSyncPhase.STALE -> "Editor changed remotely; restoring synchronized text…"
+        EditorSyncPhase.OFFLINE_READ_ONLY -> "Emacs is offline — synchronized editor is read-only"
+        EditorSyncPhase.CLOSED -> "Synchronized editor closed"
+        EditorSyncPhase.READY, EditorSyncPhase.COMPOSING, null -> null
+    }
+    if (phaseText != null) return phaseText
+    if (byteLimitExceededCount > 0) {
+        val kb = (maxEditorBytes / 1024).coerceAtLeast(1)
+        return "Document reached maximum editor size ($kb KB)"
+    }
+    return null
 }
 
 /** How many candidates one editor shows. Emacs decides what to send; this
@@ -1669,9 +1922,13 @@ fun RenderScaffold(
     val railClearance = if (rail != null &&
         LocalComposeChromeStyles.current?.railContainer != null) RAIL_CLEARANCE else 0.dp
     var fabHeightPx by remember { mutableStateOf(0) }
-    val scaffold: @Composable () -> Unit = {
+    // The bottom chrome the Scaffold reserved (bottom bar, or the navigation
+    // inset without one), read back from its inner padding so the snackbar
+    // overlay below can sit just above it.
+    var chromeBottom by remember { mutableStateOf(0.dp) }
+    val scaffold: @Composable () -> Unit = { Box(modifier) {
         Scaffold(
-            modifier = modifier
+            modifier = Modifier
                 .let { m -> scrollBehavior?.let { m.nestedScroll(it.nestedScrollConnection) } ?: m }
                 .let { m -> bottomBarBehavior?.let { m.nestedScroll(it.nestedScrollConnection) } ?: m }
                 .let { m -> toolbarBehavior?.let { m.nestedScroll(it) } ?: m },
@@ -1682,58 +1939,9 @@ fun RenderScaffold(
                 "center" -> androidx.compose.material3.FabPosition.Center
                 else -> androidx.compose.material3.FabPosition.End
             },
-            snackbarHost = {
-                SnackbarHost(hostState) { data ->
-                    // §17.6 `snackbar_content`: the authored node replaces the
-                    // whole Snackbar face while the HOST keeps M3's animation,
-                    // timing and dismissal; the plain `snackbar` string stays
-                    // the message and the accessible text, so the author
-                    // repeats it inside the face.
-                    val custom = p[ScaffoldMembers.SnackbarContent]
-                    // §17.6 `snackbar_max_lines`: clamp the VISIBLE message
-                    // to the Material-recommended line count; Text semantics
-                    // keep the whole string, so a screen reader loses nothing.
-                    val cap = (p[ScaffoldMembers.SnackbarMaxLines]?.toDouble() ?: 0.0).toInt()
-                    // A design scope's chrome slots reach the snackbar here;
-                    // a null field keeps the M3 default.
-                    val chrome = LocalComposeChromeStyles.current
-                    val snackShape = chrome?.snackbarShape
-                        ?: androidx.compose.material3.SnackbarDefaults.shape
-                    val snackContainer = chrome?.snackbarContainer
-                        ?: androidx.compose.material3.SnackbarDefaults.color
-                    val snackContent = chrome?.snackbarContent
-                        ?: androidx.compose.material3.SnackbarDefaults.contentColor
-                    if (custom != null)
-                        RenderNode(custom, ctx.child(custom, 0, "snackbar_content"))
-                    else if (cap > 0)
-                        androidx.compose.material3.Snackbar(
-                            shape = snackShape,
-                            containerColor = snackContainer,
-                            contentColor = snackContent,
-                            action = data.visuals.actionLabel?.let { label ->
-                                {
-                                    TextButton(onClick = { data.performAction() }) {
-                                        Text(label)
-                                    }
-                                }
-                            },
-                            dismissAction = if (data.visuals.withDismissAction) {
-                                {
-                                    IconButton(onClick = { data.dismiss() }) {
-                                        Icon(IconMap.get("close"),
-                                            contentDescription = "Dismiss")
-                                    }
-                                }
-                            } else null,
-                        ) {
-                            Text(data.visuals.message, maxLines = cap,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        }
-                    else androidx.compose.material3.Snackbar(
-                        data, shape = snackShape,
-                        containerColor = snackContainer, contentColor = snackContent)
-                }
-            },
+            // The snackbar is NOT given to the Scaffold's slot: M3 stacks it
+            // above the FAB (and ignores the IME). It overlays instead — see
+            // ScaffoldSnackbarOverlay after the Scaffold.
             topBar = {
                 val topBar = p[ScaffoldMembers.TopBar]
                 // The top bar's own `pad` insets the whole bar, the hamburger
@@ -1875,14 +2083,20 @@ fun RenderScaffold(
             },
             floatingActionButton = {
                 // §17.6 `fab_hide_on_scroll`: scale the slot's occupant away
-                // as the body leaves its start — the derived form; an
-                // author-driven boolean alone would have no driver.
-                val fabMod = if (p.getOr(ScaffoldMembers.FabHideOnScroll, false))
+                // as the body leaves its start. Also hide smoothly while the
+                // soft keyboard (IME) is open so a FAB stack never covers the
+                // active text field or its keyboard formatting rail.
+                val hideOnScroll = p.getOr(ScaffoldMembers.FabHideOnScroll, false)
+                val imeOpen = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
+                    androidx.compose.ui.platform.LocalDensity.current,
+                ) > 0
+                val fabVisible = !imeOpen && (!hideOnScroll || scrollSignal.atStart)
+                val fabMod = if (hideOnScroll || imeOpen)
                     Modifier.animateFloatingActionButton(
-                        visible = scrollSignal.atStart,
+                        visible = fabVisible,
                         alignment = Alignment.BottomEnd)
                 else Modifier
-                Box(fabMod.onSizeChanged { fabHeightPx = it.height }) {
+                Box(fabMod.onSizeChanged { fabHeightPx = if (fabVisible) it.height else 0 }) {
                     // The FAB reads the body's scroll position too: an
                     // extended `material3.fab` collapses to its icon on it.
                     CompositionLocalProvider(LocalBodyScrollSignal provides scrollSignal) {
@@ -1937,6 +2151,8 @@ fun RenderScaffold(
             },
         ) { inner ->
             SystemBarsMatch(MaterialTheme.colorScheme.background)
+            val innerBottom = inner.calculateBottomPadding()
+            androidx.compose.runtime.SideEffect { chromeBottom = innerBottom }
             // Receiver overlays (the offline banner) sit above this scaffold's
             // bottom chrome: the bar or navigation inset, plus the FAB and its
             // 16 dp M3 margin when one is showing.
@@ -2056,7 +2272,59 @@ fun RenderScaffold(
                 }
             }
         }
-    }
+        ScaffoldSnackbarOverlay(chromeBottom) {
+            SnackbarHost(hostState) { data ->
+                // §17.6 `snackbar_content`: the authored node replaces the
+                // whole Snackbar face while the HOST keeps M3's animation,
+                // timing and dismissal; the plain `snackbar` string stays
+                // the message and the accessible text, so the author
+                // repeats it inside the face.
+                val custom = p[ScaffoldMembers.SnackbarContent]
+                // §17.6 `snackbar_max_lines`: clamp the VISIBLE message
+                // to the Material-recommended line count; Text semantics
+                // keep the whole string, so a screen reader loses nothing.
+                val cap = (p[ScaffoldMembers.SnackbarMaxLines]?.toDouble() ?: 0.0).toInt()
+                // A design scope's chrome slots reach the snackbar here;
+                // a null field keeps the M3 default.
+                val chrome = LocalComposeChromeStyles.current
+                val snackShape = chrome?.snackbarShape
+                    ?: androidx.compose.material3.SnackbarDefaults.shape
+                val snackContainer = chrome?.snackbarContainer
+                    ?: androidx.compose.material3.SnackbarDefaults.color
+                val snackContent = chrome?.snackbarContent
+                    ?: androidx.compose.material3.SnackbarDefaults.contentColor
+                if (custom != null)
+                    RenderNode(custom, ctx.child(custom, 0, "snackbar_content"))
+                else if (cap > 0)
+                    androidx.compose.material3.Snackbar(
+                        shape = snackShape,
+                        containerColor = snackContainer,
+                        contentColor = snackContent,
+                        action = data.visuals.actionLabel?.let { label ->
+                            {
+                                TextButton(onClick = { data.performAction() }) {
+                                    Text(label)
+                                }
+                            }
+                        },
+                        dismissAction = if (data.visuals.withDismissAction) {
+                            {
+                                IconButton(onClick = { data.dismiss() }) {
+                                    Icon(IconMap.get("close"),
+                                        contentDescription = "Dismiss")
+                                }
+                            }
+                        } else null,
+                    ) {
+                        Text(data.visuals.message, maxLines = cap,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                else androidx.compose.material3.Snackbar(
+                    data, shape = snackShape,
+                    containerColor = snackContainer, contentColor = snackContent)
+            }
+        }
+    } }
     // §17.6 `sheet` + `sheet_peek_height`: the PERSISTENT form. The whole
     // chrome nests inside BottomSheetScaffold's content so the sheet rests
     // at its peek over everything and drags between peek and expanded;
@@ -2243,6 +2511,33 @@ fun RenderScaffold(
             }
         }
     }
+}
+
+/**
+ * The scaffold's snackbar, laid OVER the whole chrome rather than in M3's
+ * snackbarHost slot. The slot stacks the snackbar above the FAB, so a toast
+ * shoved the FAB column's spacing about; here it simply covers the FAB, the
+ * way a transient message should. It rests just above the bottom chrome
+ * ([chromeBottom]: the bottom bar, or the navigation inset without one) and
+ * rides up with the soft keyboard — whichever is taller wins, since the bar
+ * stays put behind an open IME. The IME read lives in this scope alone so a
+ * keyboard animation recomposes only the overlay, not the scaffold.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ScaffoldSnackbarOverlay(
+    chromeBottom: androidx.compose.ui.unit.Dp,
+    content: @Composable () -> Unit,
+) {
+    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime
+        .asPaddingValues().calculateBottomPadding()
+    Box(
+        Modifier.matchParentSize()
+            .windowInsetsPadding(
+                androidx.compose.foundation.layout.WindowInsets.safeDrawing
+                    .only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))
+            .padding(bottom = maxOf(chromeBottom, imeBottom)),
+        contentAlignment = Alignment.BottomCenter,
+    ) { content() }
 }
 
 // ------------------------------------------------------------ actions

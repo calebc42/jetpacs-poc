@@ -128,6 +128,9 @@ remain in the private Emacs/Termux home on Android.")
 (require 'jetpacs-navigate)
 (require 'jetpacs-chrome)
 (require 'jetpacs-dialog)
+(require 'jetpacs-dialog-slot)
+(require 'jetpacs-forms)
+(require 'jetpacs-notifications)
 (require 'jetpacs-transient)
 (require 'jetpacs-devtools)   ; the push profiler + failure flight recorder
 (require 'jetpacs-profile-snapshot) ; last negotiated profile, for authoring tools
@@ -158,6 +161,7 @@ remain in the private Emacs/Termux home on Android.")
 (require 'jetpacs-gallery)
 (jetpacs-gallery-register)
 (require 'jetpacs-clip)
+(require 'jetpacs-share)
 (require 'jetpacs-device)
 (require 'jetpacs-files)
 (defvar ebp-org-roots (jetpacs-files-effective-roots)
@@ -208,6 +212,14 @@ then silently refuses.  A value set by the user's init remains authoritative.")
 ;; module's (the ratified §3 relocation) — required here under the
 ;; same boot rule.
 (require 'jetpacs-org-settings)
+;; Default weeks to Monday (`1') across Calendar, Org Agenda, and per-year
+;; weekly logs unless the user already saved a preference in Custom.
+(unless (get 'calendar-week-start-day 'saved-value)
+  (setq-default calendar-week-start-day 1)
+  (setq calendar-week-start-day 1))
+(unless (get 'org-agenda-start-on-weekday 'saved-value)
+  (setq-default org-agenda-start-on-weekday calendar-week-start-day)
+  (setq org-agenda-start-on-weekday calendar-week-start-day))
 ;; The bundled app's engine has no user account behind it: Emacs for
 ;; Android's placeholder identity ("Android user", u0_…@localhost) would
 ;; sign the owner's exported notes.  Both start empty, which is also
@@ -557,7 +569,9 @@ pairing takes effect on the next dial."
         :pairing-id jetpacs-pairing-id
         :token (ebp-decode-pairing-token jetpacs-pairing-token)
         :wants '("theme" "presentation.toast" "presentation.snackbar"
+                 "presentation.pie-menu"
                  "surfaces.dialog" "surfaces.notification" "surfaces.widget"
+                 "surfaces.tile"
                  "reminders.owner" "reminders.actions" "offline.wake" "editor.sync"
                  "triggers" "capabilities" "data.model")
         :receipt-file (expand-file-name "receipts.sqlite"

@@ -665,5 +665,40 @@ newline span joins lines and nothing trails the last."
     (should (equal (jetpacs-buffer-face-spans (concat text "\n") "code")
                    (append spans (list (jetpacs-span "\n" :mono t)))))))
 
+(ert-deftest jetpacs-buffer-continuation-end-follows-admitted-source ()
+  "A byte-limited batch resumes at the first omitted line, without skipping."
+  (with-temp-buffer
+    (insert "first line\nsecond line\nthird line\n")
+    (let ((jetpacs-buffer-run-chars 1024)
+          (jetpacs-buffer-budget (cons 100 80))
+          (jetpacs-buffer-region-end nil))
+      (let* ((nodes (jetpacs-buffer-render-region (current-buffer) 1 (point-max)))
+             (end jetpacs-buffer-region-end))
+        (should nodes)
+        (should (> end 1))
+        (should (< end (point-max)))
+        (should-not (string-search "truncated" (prin1-to-string nodes)))
+        (let ((jetpacs-buffer-budget nil))
+          (let ((rest (jetpacs-buffer-render-region (current-buffer) end (point-max))))
+            (should (= (length (append nodes rest)) 3))))))))
+
+(ert-deftest jetpacs-buffer-window-keeps-normal-paragraphs-and-long-word-boundaries ()
+  (with-temp-buffer
+    (insert (apply #'concat (make-list 180 "ordinary prose ")) "\n")
+    (let ((jetpacs-buffer-run-chars 1024))
+      (should (= 1 (length (jetpacs-buffer-render-region (current-buffer) 1 (point-max)))))))
+  (with-temp-buffer
+    (let ((source (apply #'concat (make-list 2000 "ordinary prose "))))
+      (insert source)
+      (let* ((jetpacs-buffer-run-chars 1024)
+             (nodes (jetpacs-buffer-render-region (current-buffer) 1 (point-max)))
+             (texts (mapcar (lambda (node)
+                              (mapconcat (lambda (span) (plist-get span :text))
+                                         (plist-get node :spans) "")) nodes)))
+        (should (equal source (apply #'concat texts)))
+        (dolist (text texts)
+          (should (<= (length text) 1024))
+          (should (string-suffix-p " " text)))))))
+
 (provide 'jetpacs-buffer-test)
 ;;; jetpacs-buffer-test.el ends here

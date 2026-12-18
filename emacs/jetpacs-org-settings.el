@@ -53,6 +53,10 @@
 (require 'jetpacs-chrome)
 (require 'jetpacs-settings)
 
+(defvar org-agenda-start-on-weekday)
+(declare-function jetpacs-screentime-set-week-start-day "jetpacs-screentime"
+                  (dow &optional from-settings))
+
 ;;;; Foundation Org options surfaced below
 
 (defcustom jetpacs-org-babel-timeout 30
@@ -66,13 +70,20 @@ section below."
 
 ;;;; The after-set seam
 
-(defun jetpacs-org-settings-after-set (_sym _value)
+(defun jetpacs-org-settings-after-set (sym value)
   "Registry `:after-set' for org/calendar-derived entries.
 Org-derived views are memoised (`ebp-org-with-cache'), so a settings
 write over their inputs must drop the memo or the device keeps
 rendering stale data.  No namespace on purpose: the write stales every
 consumer's extractions, not just one app's, and the whole-table drop
-is benign — the next render recomputes."
+is benign — the next render recomputes.  When `calendar-week-start-day'
+changes, also synchronizes `org-agenda-start-on-weekday' and Screen Time's
+weekly rollup boundaries."
+  (when (and (eq sym 'calendar-week-start-day)
+             (integerp value) (<= 0 value 6))
+    (setq org-agenda-start-on-weekday value)
+    (when (fboundp 'jetpacs-screentime-set-week-start-day)
+      (jetpacs-screentime-set-week-start-day value t)))
   (ebp-org-cache-invalidate))
 
 ;;;; The sections

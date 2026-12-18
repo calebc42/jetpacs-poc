@@ -91,9 +91,79 @@ object Material3ChronometerMembers : NodeMemberSet("material3.chronometer") {
     val Color: StringMember = StringMember("color", required = false)
     val ContentDescription: StringMember = StringMember("content_description", required = false)
     val CountDown: BooleanMember = BooleanMember("count_down", required = false)
+    val DurationMs: NumberMember = NumberMember("duration_ms", required = false)
+    val Label: StringMember = StringMember("label", required = false)
+    val PausedMs: NumberMember = NumberMember("paused_ms", required = false)
+    val Ring: BooleanMember = BooleanMember("ring", required = false)
     val Style: EnumMember<Material3ChronometerStyle> = EnumMember("style", required = false, domain = com.calebc42.jetpacs.material3.Material3ChronometerStyle)
     override val required: List<NodeMember<*>> = listOf(BaseMs)
-    override val optional: List<NodeMember<*>> = listOf(Color, ContentDescription, CountDown, Style)
+    override val optional: List<NodeMember<*>> = listOf(Color, ContentDescription, CountDown, DurationMs, Label, PausedMs, Ring, Style)
+}
+
+/** Typed members of the `material3.stepper` node. */
+object Material3StepperMembers : NodeMemberSet("material3.stepper") {
+    val Id: StringMember = StringMember("id", required = true)
+    val Value: NumberMember = NumberMember("value", required = true)
+    val Enabled: BooleanMember = BooleanMember("enabled", required = false)
+    val IsError: BooleanMember = BooleanMember("is_error", required = false)
+    val Label: StringMember = StringMember("label", required = false)
+    val Max: NumberMember = NumberMember("max", required = false)
+    val Min: NumberMember = NumberMember("min", required = false)
+    val OnChange: ActionMember = ActionMember("on_change", required = false)
+    val Step: NumberMember = NumberMember("step", required = false)
+    val SupportingText: StringMember = StringMember("supporting_text", required = false)
+    val Unit: StringMember = StringMember("unit", required = false)
+    override val required: List<NodeMember<*>> = listOf(Id, Value)
+    override val optional: List<NodeMember<*>> = listOf(Enabled, IsError, Label, Max, Min, OnChange, Step, SupportingText, Unit)
+}
+
+/** Typed members of the `material3.rating_bar` node. */
+object Material3RatingBarMembers : NodeMemberSet("material3.rating_bar") {
+    val Id: StringMember = StringMember("id", required = true)
+    val Value: NumberMember = NumberMember("value", required = true)
+    val AllowHalf: BooleanMember = BooleanMember("allow_half", required = false)
+    val AllowZero: BooleanMember = BooleanMember("allow_zero", required = false)
+    val Enabled: BooleanMember = BooleanMember("enabled", required = false)
+    val Icon: StringMember = StringMember("icon", required = false)
+    val IsError: BooleanMember = BooleanMember("is_error", required = false)
+    val Label: StringMember = StringMember("label", required = false)
+    val Max: IntMember = IntMember("max", required = false, tag = "integer", minimum = 1L, maximum = 10L)
+    val OnChange: ActionMember = ActionMember("on_change", required = false)
+    val SupportingText: StringMember = StringMember("supporting_text", required = false)
+    override val required: List<NodeMember<*>> = listOf(Id, Value)
+    override val optional: List<NodeMember<*>> = listOf(AllowHalf, AllowZero, Enabled, Icon, IsError, Label, Max, OnChange, SupportingText)
+}
+
+/** Typed members of the `material3.chip_input` node. */
+object Material3ChipInputMembers : NodeMemberSet("material3.chip_input") {
+    val Id: StringMember = StringMember("id", required = true)
+    val Values: ArrayMember = ArrayMember("values", required = true, tag = "array")
+    val AllowAdd: BooleanMember = BooleanMember("allow_add", required = false)
+    val Enabled: BooleanMember = BooleanMember("enabled", required = false)
+    val Hint: StringMember = StringMember("hint", required = false)
+    val IsError: BooleanMember = BooleanMember("is_error", required = false)
+    val Label: StringMember = StringMember("label", required = false)
+    val OnChange: ActionMember = ActionMember("on_change", required = false)
+    val Options: ArrayMember = ArrayMember("options", required = false, tag = "array")
+    val SingleSelect: BooleanMember = BooleanMember("single_select", required = false)
+    val SupportingText: StringMember = StringMember("supporting_text", required = false)
+    override val required: List<NodeMember<*>> = listOf(Id, Values)
+    override val optional: List<NodeMember<*>> = listOf(AllowAdd, Enabled, Hint, IsError, Label, OnChange, Options, SingleSelect, SupportingText)
+}
+
+/** Typed members of the `material3.color_swatches` node. */
+object Material3ColorSwatchesMembers : NodeMemberSet("material3.color_swatches") {
+    val Id: StringMember = StringMember("id", required = true)
+    val Swatches: ArrayMember = ArrayMember("swatches", required = true, tag = "array")
+    val Value: StringMember = StringMember("value", required = true)
+    val AllowClear: BooleanMember = BooleanMember("allow_clear", required = false)
+    val Enabled: BooleanMember = BooleanMember("enabled", required = false)
+    val IsError: BooleanMember = BooleanMember("is_error", required = false)
+    val Label: StringMember = StringMember("label", required = false)
+    val OnChange: ActionMember = ActionMember("on_change", required = false)
+    val SupportingText: StringMember = StringMember("supporting_text", required = false)
+    override val required: List<NodeMember<*>> = listOf(Id, Swatches, Value)
+    override val optional: List<NodeMember<*>> = listOf(AllowClear, Enabled, IsError, Label, OnChange, SupportingText)
 }
 
 /** Every generated member set, keyed by node type. */
@@ -105,4 +175,8 @@ val JETPACS_MATERIAL3_NODE_MEMBERS: Map<String, NodeMemberSet> = mapOf(
     "material3.fab_menu" to Material3FabMenuMembers,
     "material3.fab" to Material3FabMembers,
     "material3.chronometer" to Material3ChronometerMembers,
+    "material3.stepper" to Material3StepperMembers,
+    "material3.rating_bar" to Material3RatingBarMembers,
+    "material3.chip_input" to Material3ChipInputMembers,
+    "material3.color_swatches" to Material3ColorSwatchesMembers,
 )

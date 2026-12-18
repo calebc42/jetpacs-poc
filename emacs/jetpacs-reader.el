@@ -33,8 +33,9 @@
 PREDICATE receives a path.  RENDER returns one root node.  ACTIONS,
 when non-nil, returns a list of top-bar action nodes.  TRANSITION, when
 non-nil, receives (PATH PRESENTATION) immediately before a validated
-reader/editor switch."
-  id predicate render actions transition)
+reader/editor switch.  FAB-TOGGLE, when non-nil, delegates the reader/editor
+toggle to the live Files editor FAB instead of the top bar."
+  id predicate render actions transition fab-toggle)
 
 (defvar jetpacs-reader--adapters nil
   "Ordered list of registered `jetpacs-reader-adapter' objects.")
@@ -58,9 +59,12 @@ ownerless stock adapter), the old one waits here and
         (file-truename path)
       (error (expand-file-name path)))))
 
-(cl-defun jetpacs-reader-register (id &key predicate render actions transition)
+(cl-defun jetpacs-reader-register (id &key predicate render actions transition
+                                      fab-toggle)
   "Register or replace reader adapter ID.
 PREDICATE and RENDER are required functions; ACTIONS is optional.
+FAB-TOGGLE, when non-nil, omits the generic top-bar presentation toggle
+while a Files editor FAB hook claims the live document.
 Registration order is stable when replacing an existing ID.  Under
 `with-jetpacs-owner' the adapter is ledgered, so the owner's teardown
 removes it; replacing another holder's adapter keeps that adapter aside
@@ -78,7 +82,8 @@ takes the slot back from any owner."
     (error "jetpacs-reader-register: TRANSITION must be a function or nil"))
   (let ((adapter (jetpacs-reader-adapter-create
                   :id id :predicate predicate :render render
-                  :actions actions :transition transition))
+                  :actions actions :transition transition
+                  :fab-toggle (and fab-toggle t)))
         (cell (cl-find id jetpacs-reader--adapters
                        :key #'jetpacs-reader-adapter-id))
         (prior-owner (jetpacs--owner-of "reader-adapter" id)))
@@ -176,14 +181,25 @@ takes the slot back from any owner."
         :caption "Switch to text editing to recover this document.")))))
 
 (defun jetpacs-reader--files-actions (path)
-  "Files actions seam: generic presentation toggle plus adapter actions."
+  "Files actions seam: generic presentation toggle plus adapter actions.
+When the matching adapter sets `:fab-toggle' and PATH is the live Files
+document with an installed editor FAB hook, the presentation toggle lives
+on the FAB instead of the top bar."
   (when-let* ((adapter (jetpacs-reader-adapter-for path)))
-    (let ((active (jetpacs-reader-active-p path)))
-      (cons
-       (jetpacs-icon-button
-        (if active "edit" "preview")
-        (jetpacs-action "jetpacs.reader.toggle" :args (list :path path))
-        :content-description (if active "Edit as text" "Show reader"))
+    (let ((active (jetpacs-reader-active-p path))
+          (fab-toggle (and (jetpacs-reader-adapter-fab-toggle adapter)
+                           (jetpacs-reader-current-path-p path)
+                           (or (run-hook-with-args-until-success
+                                'jetpacs-files-editor-fab-functions path)
+                               (and jetpacs-files-editor-fab-function
+                                    (funcall jetpacs-files-editor-fab-function
+                                             path))))))
+      (append
+       (unless fab-toggle
+         (list (jetpacs-icon-button
+                (if active "edit" "preview")
+                (jetpacs-action "jetpacs.reader.toggle" :args (list :path path))
+                :content-description (if active "Edit as text" "Show reader"))))
        (when-let* ((builder (jetpacs-reader-adapter-actions adapter)))
          (condition-case err
              (funcall builder path)
@@ -207,6 +223,8 @@ takes the slot back from any owner."
               (if (jetpacs-reader-active-p path) 'editor 'reader)))
         (condition-case err
             (progn
+              (when (eq presentation 'editor)
+                (jetpacs-files-ensure-current-editor path))
               (when-let* ((transition
                           (jetpacs-reader-adapter-transition adapter)))
                 (funcall transition path presentation))

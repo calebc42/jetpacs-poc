@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.dropUnlessResumed
 import com.calebc42.ebp.wire.CompletionNarrowing
 import com.calebc42.jetpacs.companion.host.DeviceBridge
-import com.calebc42.jetpacs.companion.host.ExperimentalDesignRuntime
+import com.calebc42.jetpacs.companion.host.DesignRuntime
 import com.calebc42.jetpacs.material3.ui.JetpacsChoiceRow
 
 /**
@@ -53,7 +53,7 @@ fun JetpacsSettingsScreen(
 ) {
     var narrowing by remember { mutableStateOf(bridge.completionNarrowing) }
     val designRuntimeEnabled by
-        bridge.experimentalDesignRuntimeEnabled.collectAsState()
+        bridge.designRuntimeEnabled.collectAsState()
     val platform = LocalHostUiPlatform.current
     val navigateBack = dropUnlessResumed { onBack() }
     val openOnboarding = dropUnlessResumed { onOpenOnboarding() }
@@ -117,17 +117,21 @@ fun JetpacsSettingsScreen(
                 HorizontalDivider(Modifier.padding(vertical = 16.dp))
                 FontSettings(fonts, platform)
             }
+            platform.userIcons?.let { icons ->
+                HorizontalDivider(Modifier.padding(vertical = 16.dp))
+                IconSettings(icons, platform)
+            }
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
-            Text("Experiments", style = MaterialTheme.typography.titleSmall)
+            Text("Appearance", style = MaterialTheme.typography.titleSmall)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(ExperimentalDesignRuntime.LABEL)
+                    Text(DesignRuntime.LABEL)
                     Text(
-                        "Uses bounded Elisp-authored Foundation styles. " +
+                        "Use app themes and styles defined in Emacs. " +
                             "Changing this reconnects Emacs.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -135,7 +139,7 @@ fun JetpacsSettingsScreen(
                 }
                 Switch(
                     checked = designRuntimeEnabled,
-                    onCheckedChange = bridge::setExperimentalDesignRuntimeEnabled,
+                    onCheckedChange = bridge::setDesignRuntimeEnabled,
                 )
             }
             platform.DiagnosticsSettings(bridge)

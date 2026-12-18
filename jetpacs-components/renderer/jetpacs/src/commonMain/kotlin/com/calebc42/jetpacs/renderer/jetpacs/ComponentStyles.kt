@@ -662,15 +662,11 @@ object JetpacsComponentStyles {
     val textFieldSupporting = Style { textStyle(tokens.typography.fieldSupporting) }
     val textFieldAffix = Style { textStyle(tokens.typography.fieldLabel) }
 
-    /** Stable editor work-surface visuals; text layout never participates in animation. */
+    /** Clean full-bleed editor work-surface visuals; text layout never participates in animation. */
     val editor = Style {
         fillWidth()
-        shape(tokens.shapes.panel)
-        background(tokens.colors.surface)
-        border(1.dp, tokens.colors.outline)
-        contentPadding(tokens.spacing.controlVertical)
-        hovered { background(tokens.colors.raisedSurface) }
-        focused { border(2.dp, tokens.colors.focus) }
+        background(tokens.colors.background)
+        contentPadding(horizontal = 12.dp, vertical = 10.dp)
         editorReadOnly { background(tokens.colors.raisedSurface) }
         disabled { alpha(0.38f) }
     }
@@ -693,13 +689,11 @@ object JetpacsComponentStyles {
         contentColor(tokens.colors.mutedContent)
     }
 
-    /** Non-animated rail containing independently accessible editor actions. */
+    /** Slim edge-to-edge rail containing independently accessible editor actions. */
     val editorToolbar = Style {
         fillWidth()
-        shape(tokens.shapes.control)
         background(tokens.colors.raisedSurface)
-        border(1.dp, tokens.colors.outline)
-        contentPadding(tokens.spacing.unit)
+        contentPadding(horizontal = 6.dp, vertical = 4.dp)
         disabled { alpha(0.38f) }
     }
 
@@ -758,12 +752,11 @@ object JetpacsComponentStyles {
         )
     }
 
-    /** Compact, non-animated toolbar item with a full platform touch target. */
+    /** Borderless ghost toolbar item with crisp hover/press/focus feedback. */
     val editorToolbarItem = Style {
         shape(tokens.shapes.control)
-        background(tokens.colors.surface)
-        border(1.dp, tokens.colors.outline)
-        contentPadding(horizontal = 10.dp, vertical = tokens.spacing.unit)
+        background(androidx.compose.ui.graphics.Color.Transparent)
+        contentPadding(horizontal = 8.dp, vertical = 6.dp)
         hovered { background(tokens.colors.selectedSurface) }
         focused { border(2.dp, tokens.colors.focus) }
         pressed { background(tokens.colors.pressedSurface) }

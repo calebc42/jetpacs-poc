@@ -208,6 +208,7 @@ fun syntaxForPath(path: String): String =
     when (path.substringAfterLast('.', "").lowercase()) {
         "el", "elc" -> "elisp"
         "org" -> "org"
+        "md", "markdown" -> "markdown"
         "py" -> "python"
         "rs" -> "rust"
         "sh", "bash" -> "shell"

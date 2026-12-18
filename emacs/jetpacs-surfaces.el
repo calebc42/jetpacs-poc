@@ -532,6 +532,8 @@ the action staging table survives — it is load-time state that
 `jetpacs-attach' replays into the next client."
   (when (or (null client) (eq client jetpacs--client))
     (setq jetpacs--client nil)
+    (when (boundp 'jetpacs-shell--section-bases)
+      (clrhash jetpacs-shell--section-bases))
     (when (fboundp 'jetpacs-async-reset)
       (jetpacs-async-reset))
     ;; Amendment #169 (R3): kind verdicts follow a WELCOME, so no
@@ -1321,6 +1323,8 @@ a snapshot history that no longer exists.  Tombstone floors
 (`:present' nil) seed too: an event queued before a removal was
 outrun by it just as surely as by a later snapshot."
   (clrhash jetpacs--applied-revisions)
+  (when (boundp 'jetpacs-shell--section-bases)
+    (clrhash jetpacs-shell--section-bases))
   (cl-loop for (key entry) on (ebp-client-surfaces client) by #'cddr
            for revision = (plist-get entry :revision)
            when (integerp revision)
@@ -1425,23 +1429,26 @@ first and degrade when the answer is no.  With no client attached
 (defun jetpacs-node-member-advertised-p (type member &optional target)
   "Non-nil when node TYPE's MEMBER is advertised for TARGET.
 TYPE and MEMBER are wire-name strings and TARGET defaults to `:app'.  An
-omitted profile `members' object retains EBP 3 whole-schema compatibility.
-With no attached client, offline builders and tests assume the richer form."
+omitted profile `members' object retains EBP 3 whole-schema compatibility,
+except lazy-column continuation hooks, which require explicit advertisement.
+With no attached client, other members assume the richer offline form."
   (unless (and (stringp type) (stringp member))
     (error "jetpacs: TYPE and MEMBER must be wire-name strings"))
-  (if-let* ((client (jetpacs-client)))
-      (if-let* ((profile (plist-get (ebp-client-profiles client)
-                                    (jetpacs-effective-target target))))
-          (and (jetpacs-node-advertised-p type target)
-               (or (not (plist-member profile :members))
-                   (let* ((members (plist-get profile :members))
-                          (nodes (jetpacs--profile-object-get members "nodes"))
-                          (node-members
-                           (jetpacs--profile-object-get nodes type)))
-                     (and (member member (append node-members nil)) t))))
-        (null (jetpacs--capability-gated-target-p
-                (jetpacs-effective-target target))))
-    t))
+  (let ((explicit (and (equal type "lazy_column")
+                       (member member '("on_start_reached" "on_end_reached")))))
+    (if-let* ((client (jetpacs-client)))
+        (if-let* ((profile (plist-get (ebp-client-profiles client)
+                                     (jetpacs-effective-target target))))
+            (and (jetpacs-node-advertised-p type target)
+                 (or (and (not explicit) (not (plist-member profile :members)))
+                     (let* ((members (plist-get profile :members))
+                            (nodes (jetpacs--profile-object-get members "nodes"))
+                            (node-members (jetpacs--profile-object-get nodes type)))
+                       (and (member member (append node-members nil)) t))))
+          (and (not explicit)
+               (null (jetpacs--capability-gated-target-p
+                      (jetpacs-effective-target target)))))
+      (not explicit))))
 
 (defun jetpacs-feature-advertised-p (feature &optional target)
   "Non-nil when the live welcome advertises FEATURE for TARGET (SPEC 22.4).
@@ -1453,7 +1460,8 @@ SIGNALS on one, refusing the whole surface, so a builder has to ask HERE
 and degrade to a caption instead of emitting and hoping.
 
 With no client attached the gate does not run either (it needs a live
-profile), so offline renders and tests assume the richer form."
+profile), so offline renders and tests assume the richer form, except
+`surface.patch`, which always requires explicit app-profile advertisement."
   (if-let* ((client (jetpacs-client)))
       (if-let* ((profile (plist-get (ebp-client-profiles client)
                                     (jetpacs-effective-target target))))
@@ -1466,10 +1474,11 @@ profile), so offline renders and tests assume the richer form."
         ;; `app' is NOT negotiated (10.2: core session and app:* surfaces
         ;; are not capabilities), so its absence means a malformed
         ;; welcome, not a refusal — keep the richer-form tolerance there.
-        (null (jetpacs--capability-gated-target-p
-                (jetpacs-effective-target target))))
+        (and (not (equal feature "surface.patch"))
+             (null (jetpacs--capability-gated-target-p
+                    (jetpacs-effective-target target)))))
     ;; No client at all — offline render or test: assume the richer form.
-    t))
+    (not (equal feature "surface.patch"))))
 
 (defun jetpacs--capability-gated-target-p (target)
   "Non-nil when TARGET's profile appears only under a granted capability.

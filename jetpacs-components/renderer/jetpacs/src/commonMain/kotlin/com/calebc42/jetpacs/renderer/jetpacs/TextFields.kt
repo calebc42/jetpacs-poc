@@ -533,6 +533,13 @@ fun JetpacsFieldGlyph(name: String, modifier: Modifier = Modifier) {
                 drawLine(color, Offset.Zero, Offset(size.width, size.height), stroke)
                 drawLine(color, Offset(size.width, 0f), Offset(0f, size.height), stroke)
             }
+            "unfold_less", "unfold_more" -> {
+                val midX = size.width * 0.5f
+                drawLine(color, Offset(size.width * 0.25f, size.height * 0.35f), Offset(midX, size.height * 0.15f), stroke)
+                drawLine(color, Offset(midX, size.height * 0.15f), Offset(size.width * 0.75f, size.height * 0.35f), stroke)
+                drawLine(color, Offset(size.width * 0.25f, size.height * 0.65f), Offset(midX, size.height * 0.85f), stroke)
+                drawLine(color, Offset(midX, size.height * 0.85f), Offset(size.width * 0.75f, size.height * 0.65f), stroke)
+            }
             "lock", "password" -> {
                 drawRect(
                     color,

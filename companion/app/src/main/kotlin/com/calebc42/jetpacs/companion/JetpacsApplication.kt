@@ -54,6 +54,14 @@ class JetpacsApplication : Application() {
     /** The user's own fonts, installed in the renderers before the first window; null in the engine process. */
     var userFonts: com.calebc42.jetpacs.companion.host.fonts.UserFonts? = null
         private set
+
+    /** The user's own SVG icons, installed in [com.calebc42.jetpacs.material3.IconMap]; null in the engine process. */
+    var userIcons: com.calebc42.jetpacs.companion.host.icons.UserIcons? = null
+        private set
+
+    /** Background `TYPE_APPLICATION_OVERLAY` popup host; null in the engine process. */
+    internal var overlayController: OverlayWindowController? = null
+        private set
     val stores: CompanionStores get() = container.stores
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,9 +84,11 @@ class JetpacsApplication : Application() {
         com.calebc42.jetpacs.material3.ImageCache.configure(
             am.memoryClass.toLong() * 1024 * 1024 / 8)
         container = JetpacsProcessContainer.create(this)
-        // The user's fonts re-font both renderers; the manifest is a small
-        // read and the files themselves load at first layout.
+        // The user's fonts and SVG icons install into both renderers before
+        // any window composes; font files load lazily at first layout.
         userFonts = AndroidUserFonts.create(this, container.platform.log).also { it.install() }
+        val icons = AndroidUserIcons.create(this, container.platform.log).also { it.install() }
+        userIcons = icons
         val presentation = container.presentation
         // The flavor owns listener lifetime (the standalone's best-effort FGS,
         // or the bundled process itself). This process root constructs the
@@ -98,8 +108,15 @@ class JetpacsApplication : Application() {
                     container.pairingId.value,
                     disconnectedAtEpochMs,
                 )
-                // A session reached READY: a held SPEC 5.8 wake binding is released.
-                if (disconnectedAtEpochMs == null) EngineFlavor.onSessionReady(this)
+                // A session reached READY: release a held SPEC 5.8 wake binding
+                // and synchronize any user-installed SVG icon identifiers.
+                if (disconnectedAtEpochMs == null) {
+                    EngineFlavor.onSessionReady(this)
+                    bridge.notifyContextlessIfReady(
+                        "jetpacs.icons.sync",
+                        com.calebc42.jetpacs.companion.host.icons.UserIcons.syncPayload(icons.catalog.value),
+                    )
+                }
                 WidgetUpdateCoordinator.enqueueAll(this)
             },
             onAppSurfaceCacheLoaded = presentation.onAppSurfaceCacheLoaded,
@@ -112,6 +129,7 @@ class JetpacsApplication : Application() {
                 }
             },
             onDialogChanged = presentation.onDialogChanged,
+            onDialogStyled = presentation::updateDialog,
             onToast = { text ->
                 mainHandler.post {
                     Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
@@ -127,7 +145,14 @@ class JetpacsApplication : Application() {
             onWake = EngineFlavor.wakeRequester(this),
         )
         container.stores.wakeRequester = EngineFlavor.wakeRequester(this)
+        icons.onSync = { catalog ->
+            bridge.notifyContextlessIfReady(
+                "jetpacs.icons.sync",
+                com.calebc42.jetpacs.companion.host.icons.UserIcons.syncPayload(catalog),
+            )
+        }
         WidgetUpdateCoordinator.start(this, processStartedAtEpochMs)
+        overlayController = OverlayWindowController(this).also { it.start() }
         EngineFlavor.onCompanionProcessCreated(this)
     }
 }

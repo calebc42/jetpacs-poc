@@ -6,7 +6,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -92,5 +94,117 @@ class ReminderNotificationTest {
         assertEquals("Jetpacs Files", Notifications.appletLabel("jetpacs.files"))
         assertEquals("1 reminder", Notifications.reminderSummaryText(1))
         assertEquals("3 reminders", Notifications.reminderSummaryText(3))
+    }
+
+    @Test
+    fun notificationCreationTimestampPreservesRecordedEffectTime() {
+        assertEquals(1_795_103_000_000L, Notifications.notificationWhenMs(1_795_103_000_000L, nowMs = 1_795_103_005_000L))
+        assertEquals(1_795_103_005_000L, Notifications.notificationWhenMs(0L, nowMs = 1_795_103_005_000L))
+        assertEquals(1L, Notifications.notificationWhenMs(0L, nowMs = 0L))
+    }
+
+    @Test
+    fun surfaceContentExtractsSingleAndMultiLineBigTextCleanly() {
+        val shortSpec = JsonObject(
+            mapOf(
+                "body" to JsonObject(
+                    mapOf(
+                        "t" to JsonPrimitive("column"),
+                        "children" to JsonArray(
+                            listOf(
+                                JsonObject(
+                                    mapOf(
+                                        "t" to JsonPrimitive("text"),
+                                        "style" to JsonPrimitive("title"),
+                                        "text" to JsonPrimitive("Pomodoro · Focus"),
+                                    ),
+                                ),
+                                JsonObject(
+                                    mapOf(
+                                        "t" to JsonPrimitive("text"),
+                                        "style" to JsonPrimitive("body"),
+                                        "text" to JsonPrimitive("Session 2 of 4"),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val shortContent = Notifications.extractSurfaceContent("notification:timer", shortSpec)
+        assertEquals("Pomodoro · Focus", shortContent.title)
+        assertEquals("Session 2 of 4", shortContent.summaryText)
+        assertNull(shortContent.bigText)
+
+        val multiLineSpec = JsonObject(
+            mapOf(
+                "body" to JsonObject(
+                    mapOf(
+                        "t" to JsonPrimitive("column"),
+                        "children" to JsonArray(
+                            listOf(
+                                JsonObject(
+                                    mapOf(
+                                        "t" to JsonPrimitive("text"),
+                                        "style" to JsonPrimitive("title"),
+                                        "text" to JsonPrimitive("Morning Fortune"),
+                                    ),
+                                ),
+                                JsonObject(
+                                    mapOf(
+                                        "t" to JsonPrimitive("text"),
+                                        "style" to JsonPrimitive("body"),
+                                        "text" to JsonPrimitive("The impediment to action advances action."),
+                                    ),
+                                ),
+                                JsonObject(
+                                    mapOf(
+                                        "t" to JsonPrimitive("text"),
+                                        "style" to JsonPrimitive("body"),
+                                        "text" to JsonPrimitive("— Marcus Aurelius, Meditations V.20"),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val multiContent = Notifications.extractSurfaceContent("notification:fortune", multiLineSpec)
+        assertEquals("Morning Fortune", multiContent.title)
+        assertEquals(
+            "The impediment to action advances action.  — Marcus Aurelius, Meditations V.20",
+            multiContent.summaryText,
+        )
+        assertEquals(
+            "The impediment to action advances action.\n— Marcus Aurelius, Meditations V.20",
+            multiContent.bigText,
+        )
+
+        val fallbackSpec = JsonObject(
+            mapOf(
+                "body" to JsonObject(
+                    mapOf(
+                        "t" to JsonPrimitive("text"),
+                        "text" to JsonPrimitive("Line one\nLine two"),
+                    ),
+                ),
+            ),
+        )
+        val fallbackContent = Notifications.extractSurfaceContent("notification:org-clock", fallbackSpec)
+        assertEquals("org-clock", fallbackContent.title)
+        assertEquals("Line one\nLine two", fallbackContent.bigText)
+        assertTrue(Notifications.needsBigTextStyle("Line one\nLine two"))
+        assertFalse(Notifications.needsBigTextStyle("Short copy"))
+    }
+
+    @Test
+    fun notifIconResMapsExtendedShadeActionIcons() {
+        assertEquals(android.R.drawable.btn_star_big_on, Notifications.notifIconRes("star"))
+        assertEquals(android.R.drawable.ic_popup_sync, Notifications.notifIconRes("refresh"))
+        assertEquals(android.R.drawable.ic_menu_view, Notifications.notifIconRes("open"))
+        assertEquals(android.R.drawable.ic_media_pause, Notifications.notifIconRes("pause"))
+        assertEquals(android.R.drawable.ic_menu_close_clear_cancel, Notifications.notifIconRes("stop"))
     }
 }

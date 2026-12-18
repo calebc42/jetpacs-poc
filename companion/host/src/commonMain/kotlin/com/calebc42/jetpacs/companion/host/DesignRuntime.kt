@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.calebc42.jetpacs.companion.host
 
-/** The receiver setting that installs the experimental Elisp design runtime. */
-object ExperimentalDesignRuntime {
-    const val LABEL = "Experimental Elisp design runtime"
+/** The receiver setting that installs the Elisp design runtime. */
+object DesignRuntime {
+    const val LABEL = "Elisp design runtime"
+
+    /** Used only when no receiver preference has been saved. */
+    const val DEFAULT_ENABLED = true
 }
 
 /** Ordered toggle transaction, split out so failure and reconnect are unit-testable. */
-fun applyExperimentalDesignRuntimeChange(
+fun applyDesignRuntimeChange(
     current: Boolean,
     requested: Boolean,
     persist: (Boolean) -> Boolean,

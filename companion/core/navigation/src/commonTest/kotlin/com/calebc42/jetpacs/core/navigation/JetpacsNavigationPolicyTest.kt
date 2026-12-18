@@ -178,4 +178,47 @@ class JetpacsNavigationPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun configuredDefaultAppSurfaceOwnsTheRootAndFallsBackToHubWhenAbsent() {
+        val hub = JetpacsNavKey.Surface(pairing, "app:hub")
+        val glasspane = JetpacsNavKey.Surface(pairing, "app:glasspane")
+        val apps = JetpacsNavKey.Surface(pairing, "app:jetpacs.app-store")
+
+        // When the configured default app is present, it is the launch root.
+        assertEquals(
+            listOf(glasspane),
+            reconcileJetpacsBackStack(
+                listOf(glasspane),
+                pairing,
+                setOf("app:hub", "app:glasspane"),
+                onboardingRequired = false,
+                defaultAppSurface = "app:glasspane",
+            ),
+        )
+
+        // Navigating to Apps keeps Glasspane as the sole root underneath.
+        assertEquals(
+            listOf(glasspane, apps),
+            reconcileJetpacsBackStack(
+                listOf(apps),
+                pairing,
+                setOf("app:hub", "app:glasspane", "app:jetpacs.app-store"),
+                onboardingRequired = false,
+                defaultAppSurface = "app:glasspane",
+            ),
+        )
+
+        // If the default app is disabled or removed, fallback to `app:hub` is automatic.
+        assertEquals(
+            listOf(hub),
+            reconcileJetpacsBackStack(
+                listOf(glasspane),
+                pairing,
+                setOf("app:hub"),
+                onboardingRequired = false,
+                defaultAppSurface = "app:glasspane",
+            ),
+        )
+    }
 }

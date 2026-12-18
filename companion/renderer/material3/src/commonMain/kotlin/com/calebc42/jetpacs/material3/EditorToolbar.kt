@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// SPEC 17.7 editor toolbar chrome: a horizontally-scrolling rail of ToolbarItems
-// above the editor. Each item runs exactly one operation — on_tap (remote
-// action), line (a Companion-local structural edit via ToolbarEdits), snippet
-// (local substitution, prompting once for ${input:...}), command (a non-durable
-// edit.command for a synchronized editor), or a menu of non-menu items — plus an
-// optional long_press secondary. The pure transforms live in the wire
-// ToolbarEdits; this file is only the Compose surface + the edit application.
+// SPEC 17.7 editor toolbar chrome: horizontally-scrolling rails of ToolbarItems
+// above (`bar: "top"`, default) and below (`bar: "bottom"`, above the keyboard)
+// the editor. Each item runs one primary operation plus an optional `long_press`
+// secondary (including a one-level `menu`) and honors receiver-local `context`
+// visibility (`heading`, `list`, `outline`, `table`, `selection`).
 package com.calebc42.jetpacs.material3
 
 import com.calebc42.ebp.renderer.model.*
@@ -41,18 +39,67 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.calebc42.ebp.wire.ToolbarEdit
 import com.calebc42.ebp.wire.ToolbarEdits
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+
+/** Partition and filter [items] for [bar] (`"top"` default, or `"bottom"`) against [edit]. */
+internal fun filterToolbarItems(
+    items: JsonArray,
+    bar: String,
+    edit: ToolbarEdit,
+): List<JsonObject> = buildList {
+    for (i in 0 until items.size) {
+        val item = items[i] as? JsonObject ?: continue
+        val itemBar = item.stringOr("bar").ifEmpty { "top" }
+        if (itemBar != bar) continue
+        if (!ToolbarEdits.matchesContext(item.stringOr("context"), edit)) continue
+        val filtered = item.filterMaterialMenuChildren(edit) ?: continue
+        add(filtered)
+    }
+}
+
+private fun JsonObject.filterMaterialMenuChildren(edit: ToolbarEdit): JsonObject? {
+    val menu = arrOrNull("menu")
+    if (menu != null) {
+        if (menu.isEmpty()) return this
+        val kept = (0 until menu.size).mapNotNull { idx ->
+            (menu[idx] as? JsonObject)?.takeIf {
+                ToolbarEdits.matchesContext(it.stringOr("context"), edit)
+            }
+        }
+        if (kept.isEmpty()) return null
+        if (kept.size == menu.size) return this
+        return JsonObject(toMutableMap().apply {
+            put("menu", buildJsonArray { kept.forEach(::add) })
+        })
+    }
+    val lp = objOrNull("long_press") ?: return this
+    val lpMenu = lp.arrOrNull("menu") ?: return this
+    if (lpMenu.isEmpty()) return this
+    val kept = (0 until lpMenu.size).mapNotNull { idx ->
+        (lpMenu[idx] as? JsonObject)?.takeIf {
+            ToolbarEdits.matchesContext(it.stringOr("context"), edit)
+        }
+    }
+    if (kept.size == lpMenu.size) return this
+    val nextLp = JsonObject(lp.toMutableMap().apply {
+        put("menu", buildJsonArray { kept.forEach(::add) })
+    })
+    return JsonObject(toMutableMap().apply { put("long_press", nextLp) })
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun EditorToolbar(
-    items: JsonArray,
+    items: List<JsonObject>,
     value: () -> TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     dispatch: (JsonObject) -> Unit,
@@ -60,6 +107,10 @@ internal fun EditorToolbar(
     localDate: () -> String,
     localTime: () -> String,
     enabled: Boolean = true,
+    /** A renderer-owned control pinned at the rail's start, outside its scroll. */
+    leading: (@Composable () -> Unit)? = null,
+    /** A renderer-owned control pinned at the rail's end, outside its scroll. */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     // The op whose snippet carries ${input:...} parks here while its dialog shows.
     var pendingInput by remember { mutableStateOf<JsonObject?>(null) }
@@ -77,13 +128,6 @@ internal fun EditorToolbar(
         if (!enabled) return@runOp
         val tap = op.objOrNull("on_tap")
         val line = op.stringOr("line")
-        // SPEC 17.7 (exactly one operation per item): the branch ORDER is the
-        // priority, and the emptiness/presence asymmetry is deliberate — `line`
-        // tests non-emptiness while `snippet`/`command` test membership, so a
-        // `snippet: ""` still parks/applies but a `command: ""` dispatches
-        // nothing (the takeIf below). C6 spells the presence test `in`, which is
-        // the same containsKey org.json's `has` was: a member explicitly set to
-        // null is still PRESENT, and reads as "" through stringOr either way.
         when {
             tap != null -> dispatch(tap)
             line.isNotEmpty() -> {
@@ -101,13 +145,17 @@ internal fun EditorToolbar(
         }
     }
 
-    Surface(tonalElevation = 3.dp, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            for (i in 0 until items.size) (items[i] as? JsonObject)?.let { ToolbarItem(it, runOp) }
+    Surface(tonalElevation = 1.dp, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            leading?.invoke()
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                for (item in items) ToolbarItem(item, enabled, runOp)
+            }
+            trailing?.invoke()
         }
     }
 
@@ -125,24 +173,41 @@ internal fun EditorToolbar(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ToolbarItem(item: JsonObject, runOp: (JsonObject) -> Unit) {
+private fun ToolbarItem(item: JsonObject, enabled: Boolean, runOp: (JsonObject) -> Unit) {
     val icon = item.stringOr("icon")
     val label = item.stringOr("label")
+    val accessible = friendlyMaterialToolbarLabel(label, icon)
     val menu = item.arrOrNull("menu")
     val longPress = item.objOrNull("long_press")
+    val longPressMenu = longPress?.arrOrNull("menu")
     when {
         menu != null -> {
             var expanded by remember { mutableStateOf(false) }
             Box {
-                ToolbarChip(icon, label) { expanded = true }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    for (i in 0 until menu.size) {
-                        val sub = menu[i] as? JsonObject ?: continue
-                        DropdownMenuItem(
-                            text = { Text(sub.stringOr("label").ifEmpty { sub.stringOr("icon") }) },
-                            onClick = { expanded = false; runOp(sub) })
-                    }
+                ToolbarChip(icon, label, accessible, enabled) { expanded = true }
+                ToolbarDropdownMenu(menu, expanded, onDismiss = { expanded = false }, runOp = runOp)
+            }
+        }
+        longPressMenu != null -> {
+            val haptic = LocalHapticFeedback.current
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier
+                        .semantics { contentDescription = accessible }
+                        .combinedClickable(
+                            enabled = enabled,
+                            onLongClickLabel = "Alternate $accessible",
+                            onClick = { runOp(item) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                expanded = true
+                            })) {
+                    ToolbarInner(icon, label)
                 }
+                ToolbarDropdownMenu(longPressMenu, expanded, onDismiss = { expanded = false }, runOp = runOp)
             }
         }
         longPress != null -> {
@@ -150,25 +215,59 @@ private fun ToolbarItem(item: JsonObject, runOp: (JsonObject) -> Unit) {
             Surface(
                 shape = MaterialTheme.shapes.small,
                 tonalElevation = 1.dp,
-                modifier = Modifier.combinedClickable(
-                    onClick = { runOp(item) },
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        runOp(longPress)
-                    })) {
+                modifier = Modifier
+                    .semantics { contentDescription = accessible }
+                    .combinedClickable(
+                        enabled = enabled,
+                        onLongClickLabel = "Alternate $accessible",
+                        onClick = { runOp(item) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            runOp(longPress)
+                        })) {
                 ToolbarInner(icon, label)
             }
         }
-        else -> ToolbarChip(icon, label) { runOp(item) }
+        else -> ToolbarChip(icon, label, accessible, enabled) { runOp(item) }
     }
 }
 
 @Composable
-private fun ToolbarChip(icon: String, label: String, onClick: () -> Unit) {
+private fun ToolbarDropdownMenu(
+    menu: JsonArray,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    runOp: (JsonObject) -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        for (i in 0 until menu.size) {
+            val sub = menu[i] as? JsonObject ?: continue
+            val subIcon = sub.stringOr("icon")
+            val subLabel = sub.stringOr("label")
+            DropdownMenuItem(
+                leadingIcon = subIcon.takeIf { it.isNotEmpty() }?.let { name ->
+                    { Icon(IconMap.get(name), contentDescription = null, modifier = Modifier.size(18.dp)) }
+                },
+                text = { Text(subLabel.ifEmpty { friendlyMaterialToolbarLabel("", subIcon) }) },
+                onClick = { onDismiss(); runOp(sub) })
+        }
+    }
+}
+
+@Composable
+private fun ToolbarChip(
+    icon: String,
+    label: String,
+    accessible: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
     Surface(
         shape = MaterialTheme.shapes.small,
         tonalElevation = 1.dp,
-        modifier = Modifier.clickable(onClick = onClick)) {
+        modifier = Modifier
+            .semantics { contentDescription = accessible }
+            .clickable(enabled = enabled, onClick = onClick)) {
         ToolbarInner(icon, label)
     }
 }
@@ -177,13 +276,34 @@ private fun ToolbarChip(icon: String, label: String, onClick: () -> Unit) {
 private fun ToolbarInner(icon: String, label: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        modifier = Modifier.padding(horizontal = if (label.isEmpty()) 10.dp else 12.dp, vertical = 8.dp)) {
         if (icon.isNotEmpty()) {
-            Icon(IconMap.get(icon), contentDescription = label.ifEmpty { null },
+            Icon(IconMap.get(icon), contentDescription = null,
                 modifier = Modifier.size(18.dp))
             if (label.isNotEmpty()) Spacer(Modifier.width(4.dp))
         }
         if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+private fun friendlyMaterialToolbarLabel(label: String, icon: String): String {
+    if (label.isNotEmpty()) return label
+    return when (icon) {
+        "format_bold" -> "Bold"
+        "format_italic" -> "Italic"
+        "format_underlined" -> "Underline"
+        "format_strikethrough" -> "Strikethrough"
+        "format_indent_decrease" -> "Promote"
+        "format_indent_increase" -> "Demote"
+        "arrow_upward" -> "Move up"
+        "arrow_downward" -> "Move down"
+        "checklist" -> "Checkbox"
+        "format_list_bulleted" -> "Bullet list"
+        "format_list_numbered" -> "Numbered list"
+        "subscript" -> "Subscript"
+        "superscript" -> "Superscript"
+        "horizontal_rule" -> "Horizontal rule"
+        else -> icon.replace('_', ' ').replace('-', ' ')
     }
 }
 

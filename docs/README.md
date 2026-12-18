@@ -45,6 +45,9 @@ specification or extension manifest, then run the documented generator.
 | [`REVIVAL-EXECUTION.md`](REVIVAL-EXECUTION.md) | Current optional Android capabilities, triggers, state sources, and tiles |
 | [`SECURITY.md`](SECURITY.md) | Android component exposure, Intent/PendingIntent rules, and security tests |
 | [`PLATFORM-RENTAL-REGISTER.md`](PLATFORM-RENTAL-REGISTER.md) | Platform primitives to reuse instead of rebuilding |
+| [`RELEASE-1.0.org`](RELEASE-1.0.org) | Accepted release scope, engine/customization coverage, Glasspane comparison and A2 gate, developer experience, and release qualification |
+| [`LARGE-DOCUMENTS.org`](LARGE-DOCUMENTS.org) | Existing readers for large files, bounded source editing, save guarantees, and remaining limits |
+| [`TESTING-org.org`](TESTING-org.org) | Prioritized tablet testing backlog for agenda, Babel, Org editing, persistence, polish, and Wikipedia stress workloads |
 | [`ONBOARDING-device.md`](ONBOARDING-device.md) | Installing and onboarding the Android/Emacs pair |
 | [`CLOUD-ENVIRONMENT.md`](CLOUD-ENVIRONMENT.md) | Cloud-session environment: attached repositories, allowed hosts, variables, and setup script |
 | [`REWRITE-PLAN.md`](REWRITE-PLAN.md) | Historical W0-W10 milestone map and current owners of those guarantees |

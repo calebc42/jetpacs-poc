@@ -4,6 +4,7 @@
 package com.calebc42.jetpacs.renderer.jetpacs
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -23,13 +24,16 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -40,6 +44,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import com.calebc42.ebp.renderer.compose.EditorFoldGutterItem
+import com.calebc42.ebp.renderer.compose.VisibleLineNumberItem
+import kotlinx.coroutines.yield
+import kotlin.math.abs
 
 /**
  * Jetpacs' state-based Foundation editor.
@@ -58,6 +66,7 @@ fun JetpacsEditor(
     readOnly: Boolean = false,
     lineNumbers: Boolean = false,
     chromeless: Boolean = false,
+    useBodyTypography: Boolean = false,
     placeholder: String? = null,
     inputTransformation: InputTransformation? = null,
     outputTransformation: OutputTransformation? = null,
@@ -66,6 +75,11 @@ fun JetpacsEditor(
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.MultiLine(3, Int.MAX_VALUE),
     interactionSource: MutableInteractionSource? = null,
     inputStyle: Style = Style,
+    foldGutterItems: List<EditorFoldGutterItem> = emptyList(),
+    visibleLineItems: List<VisibleLineNumberItem>? = null,
+    onToggleFold: ((String) -> Unit)? = null,
+    scrollToSelectionTrigger: Long = 0L,
+    selectionDisplayOffset: Int? = null,
 ) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
     val styleState = rememberUpdatedStyleState(source) {
@@ -79,11 +93,26 @@ fun JetpacsEditor(
     }
     val scrollState = rememberScrollState()
     val textLayoutState = remember { EditorTextLayoutState() }
+    LaunchedEffect(scrollToSelectionTrigger) {
+        if (scrollToSelectionTrigger <= 0L) return@LaunchedEffect
+        yield()
+        val layout = textLayoutState.result() ?: return@LaunchedEffect
+        val displayLen = layout.layoutInput.text.length
+        val targetOffset = (selectionDisplayOffset ?: state.selection.min).coerceIn(0, displayLen)
+        val cursorRect = layout.getCursorRect(targetOffset)
+        val desired = (cursorRect.top - scrollState.viewportSize * 0.18f)
+            .toInt()
+            .coerceIn(0, scrollState.maxValue)
+        scrollState.scrollTo(desired)
+    }
     val decorator = TextFieldDecorator { innerTextField ->
         JetpacsEditorDecoration(
             text = state.text.toString(),
             placeholder = placeholder,
             lineNumbers = lineNumbers,
+            foldGutterItems = foldGutterItems,
+            visibleLineItems = visibleLineItems,
+            onToggleFold = onToggleFold,
             textLayoutState = textLayoutState,
             scrollState = scrollState,
             styleState = styleState,
@@ -113,7 +142,8 @@ fun JetpacsEditor(
         inputTransformation = inputTransformation,
         textStyle = resolvedDesignTextStyle(
             DesignComponentStyleSlot.EditorText,
-            JetpacsTheme.typography.code.copy(color = JetpacsTheme.colors.content),
+            (if (useBodyTypography) JetpacsTheme.typography.body else JetpacsTheme.typography.code)
+                .copy(color = JetpacsTheme.colors.content),
             styleState,
         ),
         keyboardOptions = keyboardOptions,
@@ -152,8 +182,12 @@ private fun JetpacsEditorDecoration(
     designSurfaceStyle: Style,
     callerStyle: Style,
     innerTextField: @Composable () -> Unit,
+    foldGutterItems: List<EditorFoldGutterItem> = emptyList(),
+    visibleLineItems: List<VisibleLineNumberItem>? = null,
+    onToggleFold: ((String) -> Unit)? = null,
 ) {
     val lineStarts = remember(text) { logicalLineStarts(text) }
+    val hasFoldGutter = foldGutterItems.isNotEmpty() && onToggleFold != null
     val gutterStyle = resolvedDesignTextStyle(
         DesignComponentStyleSlot.EditorGutter,
         JetpacsTheme.typography.code.copy(
@@ -161,18 +195,27 @@ private fun JetpacsEditorDecoration(
         ),
         styleState,
     )
-    val gutterDivider = JetpacsTheme.colors.outline.copy(alpha = 0.55f)
+    val gutterDivider = JetpacsTheme.colors.outline.copy(alpha = 0.24f)
+    val chevronExpandedColor = JetpacsTheme.colors.mutedContent.copy(alpha = 0.80f)
+    val chevronFoldedColor = JetpacsTheme.colors.accent
     val measurer = rememberTextMeasurer()
-    val widest = remember(measurer, lineStarts.size, gutterStyle) {
+    val maxLineNumber = visibleLineItems?.lastOrNull()?.canonicalLine ?: lineStarts.size
+    val widest = remember(measurer, maxLineNumber, gutterStyle) {
         measurer.measure(
-            AnnotatedString(lineStarts.size.toString()),
+            AnnotatedString(maxLineNumber.coerceAtLeast(1).toString()),
             style = gutterStyle,
         )
     }
-    val gutterWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
-        widest.size.width.toDp()
-    } + 20.dp
-    if (!lineNumbers) {
+    val chevronZoneWidth = if (hasFoldGutter) 24.dp else 0.dp
+    val numberZoneWidth = if (lineNumbers) {
+        with(androidx.compose.ui.platform.LocalDensity.current) {
+            widest.size.width.toDp()
+        } + (if (hasFoldGutter) 12.dp else 20.dp)
+    } else {
+        0.dp
+    }
+    val gutterWidth = numberZoneWidth + chevronZoneWidth
+    if (!lineNumbers && !hasFoldGutter) {
         Box(
             modifier = Modifier.styleable(
                 styleState, baseStyle, designSurfaceStyle, callerStyle,
@@ -213,6 +256,7 @@ private fun JetpacsEditorDecoration(
             .drawWithContent {
                 drawContent()
                 val gutterWidthPx = gutterWidth.toPx()
+                val chevronZonePx = chevronZoneWidth.toPx()
                 val separator = if (layoutDirection == LayoutDirection.Ltr) {
                     gutterWidthPx - 1.dp.toPx()
                 } else {
@@ -225,57 +269,146 @@ private fun JetpacsEditorDecoration(
                     strokeWidth = 1.dp.toPx(),
                 )
                 val layoutResult = textLayoutState?.result?.invoke()
-                lineStarts.forEachIndexed { index, start ->
-                    val baseline = if (layoutResult == null) {
-                        widest.firstBaseline + index * widest.size.height.toFloat()
-                    } else {
-                        val visualLine = layoutResult.getLineForOffset(
-                            start.coerceIn(0, layoutResult.layoutInput.text.length),
+                if (lineNumbers) {
+                    val items = visibleLineItems
+                        ?: lineStarts.mapIndexed { idx, offset ->
+                            VisibleLineNumberItem(idx + 1, offset)
+                        }
+                    items.forEachIndexed { index, item ->
+                        val baseline = if (layoutResult == null) {
+                            widest.firstBaseline + index * widest.size.height.toFloat()
+                        } else {
+                            val visualLine = layoutResult.getLineForOffset(
+                                item.displayOffset.coerceIn(0, layoutResult.layoutInput.text.length),
+                            )
+                            layoutResult.getLineBaseline(visualLine)
+                        } - scrollState.value
+                        val top = baseline - widest.firstBaseline
+                        if (top + widest.size.height < 0f || top > size.height) {
+                            return@forEachIndexed
+                        }
+                        val number = measurer.measure(
+                            AnnotatedString(item.canonicalLine.toString()),
+                            style = gutterStyle,
                         )
-                        layoutResult.getLineBaseline(visualLine)
-                    } - scrollState.value
-                    val top = baseline - widest.firstBaseline
-                    if (top + widest.size.height < 0f || top > size.height) {
-                        return@forEachIndexed
+                        val x = if (layoutDirection == LayoutDirection.Ltr) {
+                            gutterWidthPx - chevronZonePx - 6.dp.toPx() - number.size.width
+                        } else {
+                            size.width - gutterWidthPx + chevronZonePx + 6.dp.toPx()
+                        }
+                        drawText(
+                            number,
+                            topLeft = Offset(x, baseline - number.firstBaseline),
+                        )
                     }
-                    val number = measurer.measure(
-                        AnnotatedString((index + 1).toString()),
-                        style = gutterStyle,
-                    )
-                    val x = if (layoutDirection == LayoutDirection.Ltr) {
-                        gutterWidthPx - 8.dp.toPx() - number.size.width
+                }
+                if (hasFoldGutter && layoutResult != null) {
+                    val triSize = 9.dp.toPx()
+                    val half = triSize / 2f
+                    val displayLen = layoutResult.layoutInput.text.length
+                    val centerX = if (layoutDirection == LayoutDirection.Ltr) {
+                        gutterWidthPx - chevronZonePx / 2f
                     } else {
-                        size.width - gutterWidthPx + 8.dp.toPx()
+                        size.width - gutterWidthPx + chevronZonePx / 2f
                     }
-                    drawText(
-                        number,
-                        topLeft = Offset(x, baseline - number.firstBaseline),
-                    )
+                    for (foldItem in foldGutterItems) {
+                        val visualLine = layoutResult.getLineForOffset(
+                            foldItem.displayOffset.coerceIn(0, displayLen),
+                        )
+                        val lineTop = layoutResult.getLineTop(visualLine) - scrollState.value
+                        val lineBottom = layoutResult.getLineBottom(visualLine) - scrollState.value
+                        if (lineBottom < 0f || lineTop > size.height) continue
+                        val centerY = (lineTop + lineBottom) / 2f
+                        val path = Path().apply {
+                            if (foldItem.folded) {
+                                if (layoutDirection == LayoutDirection.Rtl) {
+                                    moveTo(centerX + half * 0.75f, centerY - half)
+                                    lineTo(centerX + half * 0.75f, centerY + half)
+                                    lineTo(centerX - half * 0.75f, centerY)
+                                } else {
+                                    moveTo(centerX - half * 0.75f, centerY - half)
+                                    lineTo(centerX - half * 0.75f, centerY + half)
+                                    lineTo(centerX + half * 0.75f, centerY)
+                                }
+                            } else {
+                                moveTo(centerX - half, centerY - half * 0.65f)
+                                lineTo(centerX + half, centerY - half * 0.65f)
+                                lineTo(centerX, centerY + half * 0.75f)
+                            }
+                            close()
+                        }
+                        drawPath(
+                            path = path,
+                            color = if (foldItem.folded) chevronFoldedColor else chevronExpandedColor,
+                        )
+                    }
                 }
             },
         content = {
             Box { innerTextField() }
+            if (hasFoldGutter) {
+                Box(
+                    modifier = Modifier
+                        .clearAndSetSemantics { }
+                        .pointerInput(foldGutterItems, onToggleFold, scrollState) {
+                            detectTapGestures { tapOffset ->
+                                val layout = textLayoutState?.result?.invoke()
+                                    ?: return@detectTapGestures
+                                val displayLen = layout.layoutInput.text.length
+                                val yInText = tapOffset.y + scrollState.value
+                                val tolerancePx = 24.dp.toPx()
+                                var bestKey: String? = null
+                                var bestDist = Float.MAX_VALUE
+                                for (item in foldGutterItems) {
+                                    val line = layout.getLineForOffset(
+                                        item.displayOffset.coerceIn(0, displayLen),
+                                    )
+                                    val top = layout.getLineTop(line)
+                                    val bottom = layout.getLineBottom(line)
+                                    val dist = when {
+                                        yInText < top -> top - yInText
+                                        yInText > bottom -> yInText - bottom
+                                        else -> 0f
+                                    }
+                                    val centerDist = abs(yInText - (top + bottom) / 2f)
+                                    if (dist <= tolerancePx && centerDist < bestDist) {
+                                        bestDist = centerDist
+                                        bestKey = item.key
+                                    }
+                                }
+                                bestKey?.let { onToggleFold(it) }
+                            }
+                        },
+                )
+            }
         },
     ) { measurables, constraints ->
         val gutterWidthPx = gutterWidth.roundToPx()
+        val textGapPx = 8.dp.roundToPx()
+        val totalGutterPx = gutterWidthPx + textGapPx
         val maxInnerWidth = if (constraints.maxWidth == Constraints.Infinity) {
             Constraints.Infinity
         } else {
-            (constraints.maxWidth - gutterWidthPx).coerceAtLeast(0)
+            (constraints.maxWidth - totalGutterPx).coerceAtLeast(0)
         }
-        val inner = measurables.single().measure(
+        val inner = measurables.first().measure(
             constraints.copy(
-                minWidth = (constraints.minWidth - gutterWidthPx).coerceAtLeast(0),
+                minWidth = (constraints.minWidth - totalGutterPx).coerceAtLeast(0),
                 maxWidth = maxInnerWidth,
             ),
         )
-        val width = constraints.constrainWidth(inner.width + gutterWidthPx)
+        val width = constraints.constrainWidth(inner.width + totalGutterPx)
         val height = constraints.constrainHeight(inner.height)
+        val gutterTapTarget = measurables.getOrNull(1)?.measure(
+            Constraints.fixed(gutterWidthPx.coerceAtLeast(0), height.coerceAtLeast(0)),
+        )
         layout(width, height) {
             if (layoutDirection == LayoutDirection.Ltr) {
-                inner.place(gutterWidthPx, 0)
+                inner.place(totalGutterPx, 0)
+                gutterTapTarget?.place(0, 0)
             } else {
                 inner.place(0, 0)
+                gutterTapTarget?.place(width - gutterWidthPx, 0)
             }
         }
     }

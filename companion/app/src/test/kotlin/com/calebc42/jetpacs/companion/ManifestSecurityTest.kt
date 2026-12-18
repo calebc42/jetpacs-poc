@@ -28,25 +28,25 @@ class ManifestSecurityTest {
     fun exportedActivitiesAreOnlyExactSystemEntrypoints() {
         val exported = components("activity").filter { it.attr("exported") == "true" }
         assertEquals(
-            setOf(".MainActivity", ".WidgetConfigurationActivity"),
+            setOf(".MainActivity", ".WidgetConfigurationActivity", ".ShareIntakeActivity"),
             exported.map { it.attr("name") }.toSet(),
         )
 
         val launcher = exported.single { it.attr("name") == ".MainActivity" }
         val filters = launcher.getElementsByTagName("intent-filter")
-        assertEquals(1, filters.length)
-        val filter = filters.item(0) as Element
-        val actions = filter.getElementsByTagName("action")
-        assertEquals(1, actions.length)
+        val mainFilterActions = (0 until filters.length).map { idx ->
+            val filter = filters.item(idx) as Element
+            val actions = filter.getElementsByTagName("action")
+            assertEquals(1, actions.length)
+            (actions.item(0) as Element).attr("name")
+        }.toSet()
         assertEquals(
-            "android.intent.action.MAIN",
-            (actions.item(0) as Element).attr("name"),
-        )
-        val categories = filter.getElementsByTagName("category")
-        assertEquals(1, categories.length)
-        assertEquals(
-            "android.intent.category.LAUNCHER",
-            (categories.item(0) as Element).attr("name"),
+            setOf(
+                "android.intent.action.MAIN",
+                "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE",
+                "android.intent.action.VIEW_PERMISSION_USAGE",
+            ),
+            mainFilterActions,
         )
 
         val widgetConfig = exported.single {
@@ -60,6 +60,36 @@ class ManifestSecurityTest {
         assertEquals(
             "android.appwidget.action.APPWIDGET_CONFIGURE",
             (widgetActions.item(0) as Element).attr("name"),
+        )
+
+        val shareIntake = exported.single {
+            it.attr("name") == ".ShareIntakeActivity"
+        }
+        assertEquals("true", shareIntake.attr("noHistory"))
+        assertEquals("true", shareIntake.attr("excludeFromRecents"))
+        val shareFilters = shareIntake.getElementsByTagName("intent-filter")
+        assertEquals(3, shareFilters.length)
+        val shareMimes = (0 until shareFilters.length).map { idx ->
+            val filter = shareFilters.item(idx) as Element
+            val actions = filter.getElementsByTagName("action")
+            assertEquals(1, actions.length)
+            assertEquals(
+                "android.intent.action.SEND",
+                (actions.item(0) as Element).attr("name"),
+            )
+            val categories = filter.getElementsByTagName("category")
+            assertEquals(1, categories.length)
+            assertEquals(
+                "android.intent.category.DEFAULT",
+                (categories.item(0) as Element).attr("name"),
+            )
+            val dataNodes = filter.getElementsByTagName("data")
+            assertEquals(1, dataNodes.length)
+            (dataNodes.item(0) as Element).attr("mimeType")
+        }.toSet()
+        assertEquals(
+            setOf("text/plain", "text/x-vcard", "text/vcard"),
+            shareMimes,
         )
     }
 

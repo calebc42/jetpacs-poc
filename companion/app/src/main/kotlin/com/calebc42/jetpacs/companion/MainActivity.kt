@@ -153,11 +153,13 @@ class MainActivity : ComponentActivity() {
     // when background running is off; standalone composes nothing here.
     override fun onStart() {
         super.onStart()
+        (application as JetpacsApplication).overlayController?.onActivityVisible()
         EngineFlavor.onCompanionVisible(this)
     }
 
     override fun onStop() {
         EngineFlavor.onCompanionHidden(this)
+        (application as JetpacsApplication).overlayController?.onActivityHidden()
         super.onStop()
     }
 

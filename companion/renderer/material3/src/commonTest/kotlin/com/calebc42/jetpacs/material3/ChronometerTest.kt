@@ -26,4 +26,22 @@ class ChronometerTest {
         assertEquals(30_000L, chronometerSpan(base, countDown = true, nowMs = base - 30_000L))
         assertEquals("0:00", formatChronometer(chronometerSpan(base, true, base + 1_000L)))
     }
+
+    @Test
+    fun displayShowsPrepLeadInForFutureStopwatchStart() {
+        assertEquals("Ready · 5s", formatChronometerDisplay(-4_200L, countDown = false))
+        assertEquals("Ready · 1s", formatChronometerDisplay(-100L, countDown = false))
+        assertEquals("0:00", formatChronometerDisplay(0L, countDown = false))
+        assertEquals("0:00", formatChronometerDisplay(-4_200L, countDown = true))
+    }
+
+    @Test
+    fun progressDrainsCountdownAndFillsCountUp() {
+        assertEquals(1.0f, chronometerProgress(60_000L, 60_000L, countDown = true), 0.001f)
+        assertEquals(0.5f, chronometerProgress(30_000L, 60_000L, countDown = true), 0.001f)
+        assertEquals(0.0f, chronometerProgress(-1_000L, 60_000L, countDown = true), 0.001f)
+        assertEquals(0.0f, chronometerProgress(-3_000L, 60_000L, countDown = false), 0.001f)
+        assertEquals(0.5f, chronometerProgress(30_000L, 60_000L, countDown = false), 0.001f)
+        assertEquals(1.0f, chronometerProgress(90_000L, 60_000L, countDown = false), 0.001f)
+    }
 }

@@ -56,6 +56,9 @@
 (require 'jetpacs-navigate)
 (require 'jetpacs-apps)
 
+(declare-function jetpacs-document-open "jetpacs-document")
+(declare-function jetpacs-document-screen "jetpacs-document")
+
 ;;;; Configuration
 
 (defconst jetpacs-files-owner "jetpacs.files"
@@ -120,7 +123,8 @@ The EFFECTIVE ceiling is usually lower: `jetpacs-files--editor-cap'
 derives it from the session's wire limits (the seed rides the surface
 push, and the save must come back as one event — B11).  This custom
 bound is the absolute ceiling a generous Companion cannot raise.
-Larger files open read-only through the buffer host."
+Larger text files use their reader with bounded source editing through
+`jetpacs-document-open'."
   :type 'integer :group 'jetpacs)
 
 (defcustom jetpacs-files-sync-editor t
@@ -152,6 +156,14 @@ truncates at render time still paid to collect and stat everything."
   "Directory the files view is showing (a truename), or nil = landing.
 Written only by `jetpacs.files.cd' after the guard has passed; there is
 one files surface under D1, so one variable is the whole state.")
+
+(defvar jetpacs-files-sort-order 'name
+  "Active sort order for explorer views: `name', `name-desc', `mtime',
+`size', or `type'.")
+
+(defvar jetpacs-files-show-hidden nil
+  "When non-nil, explorer views using `jetpacs-files-clutter-file-p'
+include dot-prefixed entries and `~' backup files.")
 
 (defvar jetpacs-files--shared-dir 'unset
   "Memoized `jetpacs-files-shared-dir' result, or the `unset' sentinel.")
@@ -266,6 +278,28 @@ Mode apps use this public read-only seam together with
 presented editor is plain or synchronized.  Callers must not mutate the
 returned plist; the authoritative record remains private to Files."
   (and jetpacs-files--edit (copy-sequence jetpacs-files--edit)))
+
+(defun jetpacs-files-note-buffer-saved (buffer)
+  "Refresh `jetpacs-files--edit' stamp when synced BUFFER saves in-process.
+Called after an in-process policy (such as `jetpacs-org-save-policy') writes
+BUFFER to disk, keeping `:mtime' and `:seed' coherent for subsequent toolbar
+saves on the same synchronized session."
+  (when (and (buffer-live-p buffer)
+             (not (buffer-modified-p buffer)))
+    (when-let* ((req jetpacs-files--edit)
+                ((eq (plist-get req :buffer) buffer))
+                ((null (plist-get req :paged)))
+                (true (plist-get req :path)))
+      (let ((text (with-current-buffer buffer
+                    (save-restriction
+                      (widen)
+                      (buffer-substring-no-properties
+                       (point-min) (point-max))))))
+        (setq jetpacs-files--edit
+              (plist-put
+               (plist-put (plist-put (copy-sequence req) :seed text)
+                          :disk-seed text)
+               :mtime (jetpacs-files--mtime-stamp true)))))))
 
 (defun jetpacs-files-retarget-current-edit (path mark-pos surface)
   "Move the current Files document PATH to MARK-POS on SURFACE.
@@ -460,6 +494,25 @@ readability stat."
   "The directory the view shows — the cd state or the landing."
   (or jetpacs-files--dir (expand-file-name jetpacs-files-default-dir)))
 
+(defun jetpacs-files-explicit-directory ()
+  "Return the explicitly navigated Files directory, or nil at landing."
+  jetpacs-files--dir)
+
+(defun jetpacs-files-current-directory ()
+  "Return the active Files browser directory, or the configured default."
+  (jetpacs-files--current-dir))
+
+(defun jetpacs-files-set-directory (dir)
+  "Validate DIR against effective roots and make it the browser directory.
+Returns the canonical directory path with trailing slash, or signals
+`ebp-path-refused' when DIR lies outside `jetpacs-files-effective-roots'."
+  (let ((true (file-name-as-directory
+               (jetpacs-files--check dir 'directory))))
+    (unless (equal jetpacs-files--dir true)
+      (setq jetpacs-files--dir true)
+      (jetpacs-files--invalidate-browse-cache))
+    true))
+
 (defun jetpacs-files--locations ()
   "Accessible Files roots as labelled location plists, without duplicates."
   (let (locations)
@@ -496,25 +549,27 @@ readability stat."
           (add (jetpacs-files--root-label root path) path "folder"))))
     locations))
 
-(defun jetpacs-files--locations-menu ()
+(defun jetpacs-files-locations-menu ()
   "A top-bar menu for switching between Files roots, or nil if unnecessary."
   (let ((locations (jetpacs-files--locations)))
     (when (cdr locations)
       (jetpacs-with-semantics
        (jetpacs-menu
         (mapcar
-        (lambda (location)
-          (let ((path (plist-get location :path)))
-            (jetpacs-menu-item
-             (plist-get location :label)
-             (jetpacs-action "jetpacs.files.cd"
-                             :args (list :dir (directory-file-name path)))
-             :icon (plist-get location :icon)
-             :supporting-text (directory-file-name path))))
+         (lambda (location)
+           (let ((path (plist-get location :path)))
+             (jetpacs-menu-item
+              (plist-get location :label)
+              (jetpacs-action "jetpacs.files.cd"
+                              :args (list :dir (directory-file-name path)))
+              :icon (plist-get location :icon)
+              :supporting-text (directory-file-name path))))
          locations)
         :icon "folder_open")
        ;; SPEC 16.4: without a name the trigger announces as its icon.
        :name "Switch location"))))
+
+(defalias 'jetpacs-files--locations-menu #'jetpacs-files-locations-menu)
 
 ;;;; The dired card skin
 
@@ -540,42 +595,364 @@ confirms that, not a euphemism."
                               (format "Delete %s?" shown)))
    :content-description "Delete"))
 
+(defun jetpacs-files-lock-file-p (path)
+  "Return non-nil when PATH names an Emacs lock file (`.#name')."
+  (let ((name (file-name-nondirectory (directory-file-name path))))
+    (string-prefix-p ".#" name)))
+
+(defun jetpacs-files-clutter-file-p (path &optional show-hidden)
+  "Return non-nil when PATH should be hidden in clean explorer views.
+Emacs lock files (`.#name') are always hidden.  Unless SHOW-HIDDEN is
+non-nil, auto-save (`#name#'), backup (`name~'), and dot-prefixed hidden
+entries are also omitted."
+  (let ((name (file-name-nondirectory (directory-file-name path))))
+    (or (string-prefix-p ".#" name)
+        (and (not show-hidden)
+             (or (auto-save-file-name-p name)
+                 (backup-file-name-p path)
+                 (string-prefix-p "." name))))))
+
+(defun jetpacs-files-icon-for-path (path &optional dirp)
+  "Return a file-type Material icon name for PATH (folder when DIRP)."
+  (cond
+   (dirp "folder")
+   ((string-suffix-p "_archive" path t) "archive")
+   (t
+    (pcase (downcase (or (file-name-extension path) ""))
+      ("org" "article")
+      ("pdf" "picture_as_pdf")
+      ((or "png" "jpg" "jpeg" "gif" "webp" "svg" "bmp" "ico"
+           "heic" "heif" "avif" "tif" "tiff")
+       "image")
+      ((or "el" "elc" "py" "sh" "bash" "zsh" "js" "ts" "tsx" "jsx"
+           "kt" "kts" "java" "rs" "c" "h" "cc" "cpp" "hpp" "go" "rb"
+           "json" "yaml" "yml" "toml" "xml" "html" "css" "sql")
+       "code")
+      ((or "zip" "tar" "gz" "tgz" "xz" "bz2" "7z" "rar") "folder_zip")
+      ((or "mp3" "wav" "flac" "ogg" "m4a" "aac") "audio_file")
+      ((or "mp4" "mkv" "webm" "mov" "avi") "video_file")
+      ((or "csv" "tsv" "ods" "xls" "xlsx") "table_chart")
+      (_ "description")))))
+
+(defun jetpacs-files-type-label (path &optional dirp)
+  "Return a short human-readable type label for PATH (folder when DIRP)."
+  (cond
+   (dirp "Folder")
+   ((string-suffix-p "_archive" path t) "Org archive")
+   (t
+    (let ((ext (downcase (or (file-name-extension path) ""))))
+      (pcase ext
+        ("" "File")
+        ("org" "Org")
+        ("md" "Markdown")
+        ("pdf" "PDF")
+        ("txt" "Text")
+        ((or "el" "elc") "Elisp")
+        ((or "png" "jpg" "jpeg" "gif" "webp" "svg") (upcase ext))
+        (_ (upcase ext)))))))
+
+(defun jetpacs-files-short-age (mtime &optional now)
+  "Format modification time MTIME as a compact explorer timestamp.
+Uses relative NOW (defaulting to current time) for recent edits and a
+short calendar date for older files."
+  (when mtime
+    (let* ((ref (or now (current-time)))
+           (secs (max 0 (floor (float-time (time-subtract ref mtime))))))
+      (cond
+       ((< secs 60) "Just now")
+       ((< secs 3600) (format "%dm ago" (/ secs 60)))
+       ((< secs 86400) (format "%dh ago" (/ secs 3600)))
+       ((< secs 172800) "Yesterday")
+       ((< secs (* 7 86400)) (format "%dd ago" (/ secs 86400)))
+       ((equal (format-time-string "%Y" mtime)
+               (format-time-string "%Y" ref))
+        (format-time-string "%b %-d" mtime))
+       (t (format-time-string "%Y-%m-%d" mtime))))))
+
+(defun jetpacs-files-directory-item-count (dir &optional predicate cap)
+  "Return `(COUNT . CAPPED-P)' for visible entries in DIR.
+Optional PREDICATE filters full entry paths; CAP defaults to 200."
+  (let ((limit (or cap 200))
+        (count 0)
+        (capped nil))
+    (condition-case nil
+        (let ((entries (directory-files
+                        dir t directory-files-no-dot-files-regexp t)))
+          (while (and entries (not capped))
+            (let ((entry (pop entries)))
+              (when (or (null predicate) (funcall predicate entry))
+                (if (>= count limit)
+                    (setq capped t)
+                  (cl-incf count)))))
+          (cons count capped))
+      (error (cons 0 nil)))))
+
+(defconst jetpacs-files-external-chunk-bytes 2097152
+  "Maximum raw bytes sent in one `file.open' or `file.stage' call (2 MiB).")
+
+(defconst jetpacs-files-external-max-bytes 67108864
+  "Maximum file size (64 MiB) staged over EBP for external viewer/share.")
+
+(defvar jetpacs-files--stage-seq 0
+  "Monotonic counter for `file.stage' transfer identifiers.")
+
+(defconst jetpacs-files--external-media-extensions
+  '("png" "jpg" "jpeg" "gif" "webp" "bmp" "heic" "heif" "avif" "ico"
+    "tif" "tiff" "pdf" "epub" "djvu"
+    "mp3" "wav" "flac" "ogg" "oga" "m4a" "aac" "opus"
+    "mp4" "m4v" "mkv" "webm" "mov" "avi"
+    "zip" "tar" "gz" "tgz" "xz" "bz2" "7z" "rar" "apk"
+    "doc" "docx" "xls" "xlsx" "ppt" "pptx" "odt" "ods" "odp")
+  "Lowercase extensions routed to Android's native viewer sheet on tap.")
+
+(defun jetpacs-files-mime-type (path)
+  "Return the RFC 6838 MIME type string for PATH."
+  (pcase (downcase (or (file-name-extension path) ""))
+    ("png" "image/png")
+    ((or "jpg" "jpeg") "image/jpeg")
+    ("gif" "image/gif")
+    ("webp" "image/webp")
+    ("bmp" "image/bmp")
+    ("heic" "image/heic")
+    ("heif" "image/heif")
+    ("avif" "image/avif")
+    ("svg" "image/svg+xml")
+    ("ico" "image/x-icon")
+    ((or "tif" "tiff") "image/tiff")
+    ("pdf" "application/pdf")
+    ("epub" "application/epub+zip")
+    ("djvu" "image/vnd.djvu")
+    ("mp3" "audio/mpeg")
+    ("wav" "audio/wav")
+    ("flac" "audio/flac")
+    ((or "ogg" "oga") "audio/ogg")
+    ("m4a" "audio/mp4")
+    ("aac" "audio/aac")
+    ("opus" "audio/opus")
+    ((or "mp4" "m4v") "video/mp4")
+    ("mkv" "video/x-matroska")
+    ("webm" "video/webm")
+    ("mov" "video/quicktime")
+    ("avi" "video/x-msvideo")
+    ("zip" "application/zip")
+    ((or "gz" "tgz") "application/gzip")
+    ("tar" "application/x-tar")
+    ("xz" "application/x-xz")
+    ("bz2" "application/x-bzip2")
+    ("7z" "application/x-7z-compressed")
+    ("apk" "application/vnd.android.package-archive")
+    ("doc" "application/msword")
+    ("docx" "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    ("xls" "application/vnd.ms-excel")
+    ("xlsx" "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ("ppt" "application/vnd.ms-powerpoint")
+    ("pptx" "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+    ("odt" "application/vnd.oasis.opendocument.text")
+    ("ods" "application/vnd.oasis.opendocument.spreadsheet")
+    ("odp" "application/vnd.oasis.opendocument.presentation")
+    ("md" "text/markdown")
+    ((or "html" "htm") "text/html")
+    ("csv" "text/csv")
+    ("json" "application/json")
+    ("xml" "application/xml")
+    ((or "org" "txt" "log" "el" "py" "sh" "js" "ts" "kt" "rs" "c" "h")
+     "text/plain")
+    (_ "application/octet-stream")))
+
+(defun jetpacs-files-external-media-p (path)
+  "Return non-nil when PATH names a media/binary file opened externally on tap."
+  (and (stringp path)
+       (not (string-suffix-p "_archive" path t))
+       (member (downcase (or (file-name-extension path) ""))
+               jetpacs-files--external-media-extensions)
+       t))
+
+(defun jetpacs-files-can-open-external-p ()
+  "Return non-nil when the live Companion advertises `file.open'."
+  (when-let* ((client (jetpacs-client)))
+    (and (member "file.open" (ebp-client-device-caps client)) t)))
+
+(defun jetpacs-files--read-unibyte-base64 (path beg end)
+  "Read raw bytes [BEG, END) of PATH and return standard padded base64."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally path nil beg end)
+    (base64-encode-string (buffer-string) t)))
+
+(defun jetpacs-files-open-external (path &optional mode surface)
+  "Open or share validated file PATH through Android's native chooser sheet.
+MODE is \"view\" (default `ACTION_VIEW' chooser) or \"send\" (`ACTION_SEND'
+share sheet); SURFACE receives any error snackbar."
+  (let ((eff-surface (or surface (jetpacs-files-surface)))
+        (eff-mode (if (equal mode "send") "send" "view"))
+        (client (jetpacs-client)))
+    (condition-case err
+        (let* ((true (jetpacs-files--check path))
+               (attrs (file-attributes true))
+               (size (or (and attrs (file-attribute-size attrs)) 0))
+               (name (jetpacs-scalar-text (file-name-nondirectory true)))
+               (mime (jetpacs-files-mime-type true)))
+          (cond
+           ((not (file-regular-p true))
+            (jetpacs-files--op-notify-refused "Open" 'not-a-file eff-surface)
+            nil)
+           ((not (and client (jetpacs-files-can-open-external-p)))
+            (jetpacs-shell-notify "External app handoff unavailable on this host"
+                                  eff-surface)
+            nil)
+           ((> size jetpacs-files-external-max-bytes)
+            (jetpacs-shell-notify "File exceeds 64 MiB external share limit"
+                                  eff-surface)
+            nil)
+           ((<= size jetpacs-files-external-chunk-bytes)
+            (let ((b64 (jetpacs-files--read-unibyte-base64 true 0 size)))
+              (ebp-client-capability-invoke
+               client "file.open"
+               :args (list :name name :mime mime :mode eff-mode
+                           :data_base64 b64)
+               :callback
+               (lambda (_res invoke-err)
+                 (when invoke-err
+                   (jetpacs-shell-notify
+                    (format "Could not open %s" name) eff-surface))))
+              t))
+           ((not (member "file.stage" (ebp-client-device-caps client)))
+            (jetpacs-shell-notify "Large file staging unavailable on this host"
+                                  eff-surface)
+            nil)
+           (t
+            (let ((stage-id (format "files-stage-%d"
+                                    (cl-incf jetpacs-files--stage-seq)))
+                  (chunk-max jetpacs-files-external-chunk-bytes))
+              (cl-labels
+                  ((send-at (offset)
+                     (let* ((end (min size (+ offset chunk-max)))
+                            (b64 (jetpacs-files--read-unibyte-base64
+                                  true offset end)))
+                       (ebp-client-capability-invoke
+                        client "file.stage"
+                        :args (list :id stage-id :offset offset
+                                    :data_base64 b64)
+                        :callback
+                        (lambda (_res stage-err)
+                          (cond
+                           (stage-err
+                            (jetpacs-shell-notify
+                             (format "Transfer failed for %s" name)
+                             eff-surface))
+                           ((< end size)
+                            (send-at end))
+                           (t
+                            (ebp-client-capability-invoke
+                             client "file.open"
+                             :args (list :name name :mime mime :mode eff-mode
+                                         :staged_id stage-id)
+                             :callback
+                             (lambda (_r open-err)
+                               (when open-err
+                                 (jetpacs-shell-notify
+                                  (format "Could not open %s" name)
+                                  eff-surface)))))))))))
+                (send-at 0))
+              t))))
+      (ebp-path-refused
+       (jetpacs-files--op-notify-refused "Open" (cadr err) eff-surface)
+       nil)
+      (error
+       (jetpacs-shell-notify
+        (format "Open failed: %s" (jetpacs-error-label err)) eff-surface)
+       nil))))
+
+(cl-defun jetpacs-files-entry-row
+    (path dirp &key title subtitle header-nodes body-nodes icon leading
+          trailing variant hide-delete menu-delete menu-details on-open key)
+  "Render one Files browser row for PATH; DIRP non-nil renders a folder.
+Optional TITLE, SUBTITLE, HEADER-NODES, BODY-NODES, ICON, LEADING, TRAILING,
+VARIANT, HIDE-DELETE, MENU-DELETE, MENU-DETAILS, ON-OPEN, and KEY customize
+presentation while preserving wire-safety gating, `jetpacs.files.cd' on
+folders, and `jetpacs.files.menu' on long-press."
+  (let* ((name (file-name-nondirectory (directory-file-name path)))
+         (raw-name (jetpacs-scalar-text name))
+         (shown (if (and (not dirp) (stringp title) (not (string-empty-p title)))
+                    (jetpacs-scalar-text title)
+                  raw-name))
+         (safe (jetpacs-files--wire-safe-p path))
+         (row-key (or key (jetpacs-wire-id "f" path)))
+         (menu-args (append (list :path path)
+                            (and menu-delete (list :include_delete t))
+                            (and menu-details (list :include_details t))))
+         (long-tap (and safe
+                        (jetpacs-action "jetpacs.files.menu"
+                                        :args menu-args)))
+         (trash (and safe (not hide-delete)
+                     (jetpacs-files--entry-delete-button path raw-name dirp)))
+         (trail (cond
+                 ((and trailing trash) (list trailing trash))
+                 (trailing trailing)
+                 (t trash)))
+         (tap (and safe
+                   (if dirp
+                       (jetpacs-action "jetpacs.files.cd"
+                                       :args (list :dir path))
+                     (or on-open
+                         (jetpacs-action "jetpacs.files.open"
+                                         :args (list :path path))))))
+         (eff-icon (or icon (if dirp "folder" "description")))
+         (eff-sub (if safe
+                      (if dirp
+                          subtitle
+                        (or subtitle
+                            (file-size-human-readable
+                             (or (file-attribute-size (file-attributes path))
+                                 0))))
+                    "unencodable name — desktop only")))
+    (if (and safe (or header-nodes body-nodes variant))
+        (let* ((lead (or leading (jetpacs-icon eff-icon)))
+               (default-header
+                (delq nil
+                      (list (jetpacs-text (if dirp raw-name shown)
+                                          :style "body")
+                            (when (and (stringp eff-sub)
+                                       (not (string-empty-p eff-sub)))
+                              (jetpacs-text eff-sub :style "caption"
+                                            :color "outline")))))
+               (mid-kids
+                (delq nil
+                      (append (or header-nodes default-header)
+                              body-nodes)))
+               (mid (jetpacs-with-attrs
+                     (apply #'jetpacs-column
+                            (append mid-kids (list :spacing 4)))
+                     :weight 1))
+               (trail-list (cond ((null trail) nil)
+                                 ((jetpacs-node-p trail) (list trail))
+                                 (t (append trail nil))))
+               (row (apply #'jetpacs-row
+                           (append (list lead mid)
+                                   trail-list
+                                   (list :align "center" :spacing 12)))))
+          (jetpacs-with-attrs
+           (jetpacs-card (list row)
+                         :variant (or variant "outlined")
+                         :on-tap tap
+                         :on-long-tap long-tap)
+           :key row-key))
+      (jetpacs-chrome-row (if dirp raw-name shown)
+                          :icon eff-icon
+                          :leading leading
+                          :subtitle eff-sub
+                          :on-tap tap
+                          :on-long-tap long-tap
+                          :trailing trail
+                          :key row-key))))
+
 (defun jetpacs-files--entry-row (path dirp)
   "One tappable card for PATH; DIRP non-nil renders the folder form.
 Tap opens/enters; long-press raises the ops menu; the trailing button
 deletes (Companion-confirmed).  A wire-unsafe PATH renders inert: its
 name is shown (sanitized), but no action carries it — see the
 Commentary."
-  (let* ((name (file-name-nondirectory (directory-file-name path)))
-         (shown (jetpacs-scalar-text name))
-         (safe (jetpacs-files--wire-safe-p path))
-         (key (jetpacs-wire-id "f" path))
-         (long-tap (and safe
-                        (jetpacs-action "jetpacs.files.menu"
-                                        :args (list :path path))))
-         (trash (and safe
-                     (jetpacs-files--entry-delete-button path shown dirp))))
-    (if dirp
-        (jetpacs-chrome-row shown
-                            :icon "folder"
-                            :subtitle (unless safe "unencodable name — desktop only")
-                            :on-tap (and safe
-                                         (jetpacs-action "jetpacs.files.cd"
-                                                         :args (list :dir path)))
-                            :on-long-tap long-tap
-                            :trailing trash
-                            :key key)
-      (let ((size (or (file-attribute-size (file-attributes path)) 0)))
-        (jetpacs-chrome-row shown
-                            :icon "description"
-                            :subtitle (if safe (file-size-human-readable size)
-                                        "unencodable name — desktop only")
-                            :on-tap (and safe
-                                         (jetpacs-action "jetpacs.files.open"
-                                                         :args (list :path path)))
-                            :on-long-tap long-tap
-                            :trailing trash
-                            :key key)))))
+  (jetpacs-files-entry-row path dirp))
 
 (defun jetpacs-files--up-row (dir)
   "The \"..\" card for DIR's parent, or nil at the sandbox ceiling.
@@ -617,37 +994,103 @@ are filtered by their local names, non-file lines yield nil and skip."
           (forward-line 1)))
       (cons (delq nil (nreverse paths)) truncated))))
 
+(defun jetpacs-files--sort-entries (entries sort-by)
+  "Sort `(PATH . DIRP)' ENTRIES according to SORT-BY (`name' by default)."
+  (let ((mode (or sort-by 'name)))
+    (pcase mode
+      ('name-desc
+       (sort entries (lambda (a b) (string< (car b) (car a)))))
+      ('mtime
+       (let ((stamps (make-hash-table :test #'equal)))
+         (dolist (e entries)
+           (puthash (car e)
+                    (or (and-let* ((attrs (ignore-errors
+                                            (file-attributes (car e))))
+                                   (mt (file-attribute-modification-time attrs)))
+                          (float-time mt))
+                        0.0)
+                    stamps))
+         (sort entries
+               (lambda (a b)
+                 (let ((ma (gethash (car a) stamps 0.0))
+                       (mb (gethash (car b) stamps 0.0)))
+                   (if (= ma mb)
+                       (string< (car a) (car b))
+                     (> ma mb)))))))
+      ('size
+       (let ((sizes (make-hash-table :test #'equal)))
+         (dolist (e entries)
+           (puthash (car e)
+                    (or (and-let* ((attrs (ignore-errors
+                                            (file-attributes (car e)))))
+                          (file-attribute-size attrs))
+                        0)
+                    sizes))
+         (sort entries
+               (lambda (a b)
+                 (let ((sa (gethash (car a) sizes 0))
+                       (sb (gethash (car b) sizes 0)))
+                   (if (= sa sb)
+                       (string< (car a) (car b))
+                     (> sa sb)))))))
+      ('type
+       (sort entries
+             (lambda (a b)
+               (let ((ea (downcase (or (file-name-extension (car a)) "")))
+                     (eb (downcase (or (file-name-extension (car b)) ""))))
+                 (if (equal ea eb)
+                     (string< (car a) (car b))
+                   (string< ea eb))))))
+      (_
+       (sort entries (lambda (a b) (string< (car a) (car b))))))))
+
+(cl-defun jetpacs-files-dired-cards
+    (buffer &optional entry-row-fn &key predicate sort-by)
+  "Render dired BUFFER as dirs-first cards, capped at `jetpacs-files-max-rows'.
+Optional ENTRY-ROW-FN of (PATH DIRP) customizes each card and defaults to
+`jetpacs-files--entry-row'.  Optional PREDICATE filters paths before
+sorting; SORT-BY orders folders and files (`name', `name-desc', `mtime',
+`size', or `type')."
+  (let ((row-fn (or entry-row-fn #'jetpacs-files--entry-row)))
+    (pcase-let ((`(,paths . ,truncated) (jetpacs-files--listing buffer)))
+      (let ((dirs '()) (files '()))
+        (dolist (p paths)
+          (when (or (null predicate) (funcall predicate p))
+            (if (file-directory-p p)
+                (push (cons p t) dirs)
+              (push (cons p nil) files))))
+        (let* ((sorted (append (jetpacs-files--sort-entries dirs sort-by)
+                               (jetpacs-files--sort-entries files sort-by)))
+               (total (length sorted))
+               (shown (if (> total jetpacs-files-max-rows)
+                          (cl-subseq sorted 0 jetpacs-files-max-rows)
+                        sorted))
+               (up (jetpacs-files--up-row
+                    (with-current-buffer buffer
+                      (expand-file-name default-directory)))))
+          (append
+           (and up (list up))
+           (cl-loop for (p . dirp) in shown
+                    collect (funcall row-fn p dirp))
+           (when (> total (length shown))
+             (list (jetpacs-text
+                    (format "+%d more not shown" (- total (length shown)))
+                    :style "caption")))
+           (when truncated
+             (list (jetpacs-text
+                    (format
+                     (if (jetpacs-bundled-p)
+                         "listing stopped at %d entries"
+                       "listing stopped at %d entries — use dired in Emacs for the rest")
+                     jetpacs-files-scan-cap)
+                    :style "caption")))))))))
+
 (defun jetpacs-files--dired-cards (buffer)
   "The dired skin: BUFFER's listing as dirs-first cards, capped.
 Registered for `dired-mode', so ANY dired buffer — the files view or
 one reached through the buffer host — renders this way.  Returns a
 list of nodes per the `jetpacs-render-buffer-functions' contract."
-  (pcase-let ((`(,paths . ,truncated) (jetpacs-files--listing buffer)))
-    (let ((dirs '()) (files '()))
-      (dolist (p paths)
-        (if (file-directory-p p) (push (cons p t) dirs) (push (cons p nil) files)))
-      (let* ((by-name (lambda (a b) (string< (car a) (car b))))
-             (sorted (append (sort dirs by-name) (sort files by-name)))
-             (total (length sorted))
-             (shown (if (> total jetpacs-files-max-rows)
-                        (cl-subseq sorted 0 jetpacs-files-max-rows)
-                      sorted))
-             (up (jetpacs-files--up-row
-                  (with-current-buffer buffer
-                    (expand-file-name default-directory)))))
-        (append
-         (and up (list up))
-         (cl-loop for (p . dirp) in shown
-                  collect (jetpacs-files--entry-row p dirp))
-         (when (> total (length shown))
-           (list (jetpacs-text (format "+%d more not shown" (- total (length shown)))
-                               :style "caption")))
-         (when truncated
-           (list (jetpacs-text (format (if (jetpacs-bundled-p)
-                                               "listing stopped at %d entries"
-                                             "listing stopped at %d entries — use dired in Emacs for the rest")
-                                       jetpacs-files-scan-cap)
-                               :style "caption"))))))))
+  (jetpacs-files-dired-cards buffer))
 
 (jetpacs-render-buffer-register 'dired-mode #'jetpacs-files--dired-cards)
 
@@ -663,6 +1106,10 @@ list of nodes per the `jetpacs-render-buffer-functions' contract."
   "Forget the retained Files browser body."
   (setq jetpacs-files--browse-cache nil))
 
+(defun jetpacs-files-invalidate-browse-cache ()
+  "Clear the memoized Files directory listing snapshot."
+  (jetpacs-files--invalidate-browse-cache))
+
 (defun jetpacs-files--browse-cache-key (true-dir)
   "Return the inputs that determine the browser body for TRUE-DIR.
 The directory mtime cheaply catches external additions, removals, and renames.
@@ -673,6 +1120,9 @@ authored Refresh action also invalidates unconditionally."
         (file-attribute-modification-time (file-attributes true-dir))
         jetpacs-files-max-rows
         jetpacs-files-scan-cap
+        jetpacs-files-sort-order
+        jetpacs-files-show-hidden
+        (jetpacs-node-advertised-p "chip")
         dired-listing-switches
         jetpacs-files-roots
         jetpacs-files-default-dir
@@ -686,11 +1136,13 @@ The returned list intentionally excludes the stateful search input and outer
 lazy column; those are authored per screen so document-wide id claiming still
 sees every instance when native and guest Files views coexist."
   (let* ((shared (jetpacs-files--shared-row))
-         (cards (jetpacs-render-buffer (jetpacs-files--dired-buffer true))))
+         (buf (jetpacs-files--dired-buffer true))
+         (cards (if (eq (or jetpacs-files-sort-order 'name) 'name)
+                    (jetpacs-render-buffer buf)
+                  (jetpacs-files-dired-cards
+                   buf nil :sort-by jetpacs-files-sort-order))))
     (append
-     (list (jetpacs-text (jetpacs-scalar-text
-                          (abbreviate-file-name true))
-                         :style "caption"))
+     (list (jetpacs-files-breadcrumbs true nil jetpacs-files-sort-order))
      (and shared (list shared))
      cards)))
 
@@ -712,37 +1164,187 @@ cannot carry (the Commentary's `:args' rule)."
                                                 :args (list :dir (directory-file-name shared)))
                         :key "files-shared")))
 
-(defun jetpacs-files--body ()
-  "The files view body: the current directory as cards, or a degrade.
-Validation happens HERE too, not only in the cd handler, because the
-landing configuration never went through a handler."
+(defun jetpacs-files-grep-input (&optional directory)
+  "Return a per-screen content-search input node (`jetpacs.files.grep').
+When DIRECTORY is a wire-safe path, attach it as `:dir' so a downstream
+browser view searches its displayed folder even before an explicit cd."
+  (let ((submit-args (and (stringp directory)
+                          (jetpacs-files--wire-safe-p directory)
+                          (list :dir directory))))
+    (jetpacs-with-semantics
+     (jetpacs-text-input
+      (jetpacs-claim-node-id "files-grep-input")
+      :hint "Search contents — Enter runs"
+      :single-line t
+      :on-submit (if submit-args
+                     (jetpacs-action "jetpacs.files.grep" :args submit-args)
+                   (jetpacs-action "jetpacs.files.grep")))
+     :name "Search contents")))
+
+(defun jetpacs-files--sort-label (sort-by)
+  "Return a short display label for explorer sort mode SORT-BY."
+  (pcase sort-by
+    ('name-desc "Name Z–A")
+    ('mtime "Recent")
+    ('size "Largest")
+    ('type "Type")
+    (_ "Name A–Z")))
+
+(defun jetpacs-files-breadcrumbs (true-dir &optional predicate sort-by)
+  "Build an interactive breadcrumb bar and folder summary for TRUE-DIR.
+Uses PREDICATE to count visible folders/files and notes SORT-BY when
+non-default."
+  (let* ((clean-dir (file-name-as-directory true-dir))
+         (locations (jetpacs-files--locations))
+         (best-root nil)
+         (best-len -1))
+    (dolist (loc locations)
+      (when-let* ((rp (ignore-errors
+                        (file-name-as-directory
+                         (file-truename (plist-get loc :path))))))
+        (when (and (string-prefix-p rp clean-dir)
+                   (> (length rp) best-len))
+          (setq best-root (list :label (plist-get loc :label)
+                                :icon (or (plist-get loc :icon) "folder")
+                                :path rp)
+                best-len (length rp)))))
+    (let* ((crumbs
+            (if best-root
+                (let* ((root-path (plist-get best-root :path))
+                       (rel (substring clean-dir (length root-path)))
+                       (parts (split-string rel "/" t))
+                       (acc (directory-file-name root-path))
+                       (items (list (list :label (plist-get best-root :label)
+                                          :icon (plist-get best-root :icon)
+                                          :dir acc))))
+                  (dolist (seg parts)
+                    (setq acc (expand-file-name seg acc))
+                    (push (list :label seg :icon nil :dir acc) items))
+                  (nreverse items))
+              (list (list :label (abbreviate-file-name
+                                  (directory-file-name clean-dir))
+                          :icon "folder"
+                          :dir (directory-file-name clean-dir)))))
+           (last-idx (1- (length crumbs)))
+           (crumb-nodes nil)
+           (n-dirs 0)
+           (n-files 0))
+      (cl-loop for item in crumbs
+               for idx from 0
+               do (let* ((current-p (= idx last-idx))
+                         (dir (plist-get item :dir))
+                         (safe (jetpacs-files--wire-safe-p dir)))
+                    (when (> idx 0)
+                      (push (jetpacs-icon "chevron_right"
+                                          :size 16 :color "outline")
+                            crumb-nodes))
+                    (let ((lbl (jetpacs-scalar-text (plist-get item :label)))
+                          (tap (and (not current-p) safe
+                                    (jetpacs-action
+                                     "jetpacs.files.cd"
+                                     :args (list :dir dir)))))
+                      (push (if (jetpacs-node-advertised-p "chip")
+                                (jetpacs-chip
+                                 lbl
+                                 :icon (plist-get item :icon)
+                                 :selected (jetpacs-bool current-p)
+                                 :on-tap tap)
+                              (jetpacs-button
+                               lbl
+                               (or tap (jetpacs-action
+                                        "jetpacs.files.refresh"))
+                               :icon (plist-get item :icon)
+                               :variant (if current-p "tonal" "text")))
+                            crumb-nodes))))
+      (dolist (entry (condition-case nil
+                         (directory-files
+                          clean-dir t directory-files-no-dot-files-regexp t)
+                       (error nil)))
+        (when (or (null predicate) (funcall predicate entry))
+          (if (ignore-errors (file-directory-p entry))
+              (cl-incf n-dirs)
+            (cl-incf n-files))))
+      (let* ((count-parts
+              (delq nil
+                    (list (when (> n-dirs 0)
+                            (format "%d folder%s" n-dirs
+                                    (if (= n-dirs 1) "" "s")))
+                          (format "%d file%s" n-files
+                                  (if (= n-files 1) "" "s"))
+                          (when (and sort-by (not (eq sort-by 'name)))
+                            (format "Sorted by %s"
+                                    (jetpacs-files--sort-label sort-by)))
+                          (when jetpacs-files-show-hidden
+                            "Showing hidden"))))
+             (summary (string-join count-parts " · ")))
+        (jetpacs-column
+         (apply #'jetpacs-row
+                (append (nreverse crumb-nodes)
+                        (list :scroll t :spacing 4 :align "center")))
+         (jetpacs-text summary :style "caption" :color "outline")
+         :spacing 2)))))
+
+(cl-defun jetpacs-files-browser-body
+    (&key directory header-nodes entry-row-fn rows spacing content-padding
+          (include-shared t) (breadcrumbs t) predicate sort-by)
+  "Build the Files browser body for DIRECTORY (or the current directory).
+Validates the folder against `jetpacs-files-effective-roots', renders the
+interactive BREADCRUMBS bar (or plain path caption when BREADCRUMBS is nil),
+content-search input (`jetpacs.files.grep'), optional HEADER-NODES, and
+either explicit ROWS or the Dired folders-first cards rendered through
+ENTRY-ROW-FN with optional PREDICATE and SORT-BY.  SPACING and
+CONTENT-PADDING customize the outer lazy column; INCLUDE-SHARED controls the
+shared-storage row."
   (condition-case err
-      (let* ((true (jetpacs-files--check (jetpacs-files--current-dir)
-                                         'directory))
-             (key (jetpacs-files--browse-cache-key true))
+      (let* ((target (or directory (jetpacs-files--current-dir)))
+             (true (jetpacs-files--check target 'directory))
+             (default-p (and (null directory)
+                             (null entry-row-fn)
+                             (null rows)
+                             breadcrumbs
+                             (null predicate)
+                             (null sort-by)
+                             include-shared))
              (content
-              (if (equal key (plist-get jetpacs-files--browse-cache :key))
-                  (plist-get jetpacs-files--browse-cache :content)
-                (let ((built (jetpacs-files--build-content true)))
-                  (setq jetpacs-files--browse-cache
-                        (list :key key :content built))
-                  built))))
+              (if default-p
+                  (let ((key (jetpacs-files--browse-cache-key true)))
+                    (if (equal key (plist-get jetpacs-files--browse-cache :key))
+                        (plist-get jetpacs-files--browse-cache :content)
+                      (let ((built (jetpacs-files--build-content true)))
+                        (setq jetpacs-files--browse-cache
+                              (list :key key :content built))
+                        built)))
+                (let ((shared (and include-shared (null rows)
+                                   (jetpacs-files--shared-row)))
+                      (head (if breadcrumbs
+                                (jetpacs-files-breadcrumbs
+                                 true predicate sort-by)
+                              (jetpacs-text (jetpacs-scalar-text
+                                             (abbreviate-file-name true))
+                                            :style "caption")))
+                      (cards (if rows
+                                 rows
+                               (jetpacs-files-dired-cards
+                                (jetpacs-files--dired-buffer true)
+                                entry-row-fn
+                                :predicate predicate
+                                :sort-by sort-by))))
+                  (append
+                   (list head)
+                   (and shared (list shared))
+                   cards)))))
         (apply #'jetpacs-lazy-column
                (append
                 (list (car content)
                       ;; The F2 entry point: SPEC 14.3 injects submitted text
                       ;; as `value'.  Claim per screen: the same directory may
                       ;; appear in native and guest views of one document.
-                      ;; SPEC 16.4: a hint is not a name; without one the
-                      ;; field announces as its node type.
-                      (jetpacs-with-semantics
-                       (jetpacs-text-input
-                        (jetpacs-claim-node-id "files-grep-input")
-                        :hint "Search contents — Enter runs"
-                        :single-line t
-                        :on-submit (jetpacs-action "jetpacs.files.grep"))
-                       :name "Search contents"))
-                (cdr content))))
+                      (jetpacs-files-grep-input (and directory true)))
+                header-nodes
+                (cdr content)
+                (and spacing (list :spacing spacing))
+                (and content-padding
+                     (list :content-padding content-padding)))))
     (ebp-path-refused
      (jetpacs-empty-state :icon "folder_off"
                           :title "Can't open folder"
@@ -753,6 +1355,66 @@ landing configuration never went through a handler."
      (jetpacs-empty-state :icon "folder_off"
                           :title "Can't open folder"
                           :caption (format "error: %s" (jetpacs-error-label err))))))
+
+(defun jetpacs-files--body ()
+  "The files view body: the current directory as cards, or a degrade.
+Validation happens HERE too, not only in the cd handler, because the
+landing configuration never went through a handler."
+  (jetpacs-files-browser-body))
+
+(defun jetpacs-files-new-folder-action (&optional directory)
+  "Return a `jetpacs.files.new-folder' action descriptor for DIRECTORY."
+  (if (and (stringp directory) (jetpacs-files--wire-safe-p directory))
+      (jetpacs-action "jetpacs.files.new-folder" :args (list :dir directory))
+    (jetpacs-action "jetpacs.files.new-folder")))
+
+(defun jetpacs-files-explorer-menu (&optional _directory)
+  "Build a top-bar Explorer Sort & View menu."
+  (let* ((cur (or jetpacs-files-sort-order 'name))
+         (sort-item
+          (lambda (mode label icon)
+            (jetpacs-menu-item
+             (if (eq cur mode) (concat "✓ " label) label)
+             (jetpacs-action "jetpacs.files.sort"
+                             :args (list :by (symbol-name mode)))
+             :icon icon))))
+    (jetpacs-with-semantics
+     (jetpacs-menu
+      (list (funcall sort-item 'name "Sort: Name (A–Z)" "sort_by_alpha")
+            (funcall sort-item 'name-desc "Sort: Name (Z–A)" "sort_by_alpha")
+            (funcall sort-item 'mtime "Sort: Recently modified" "schedule")
+            (funcall sort-item 'size "Sort: Largest first" "straighten")
+            (funcall sort-item 'type "Sort: File type" "category")
+            (jetpacs-menu-item
+             (if jetpacs-files-show-hidden
+                 "✓ Show backups & hidden"
+               "Show backups & hidden")
+             (jetpacs-action "jetpacs.files.toggle-hidden")
+             :icon (if jetpacs-files-show-hidden
+                       "visibility_off"
+                     "visibility")))
+      :icon "tune")
+     :name "Explorer view and sort options")))
+
+(defun jetpacs-files-browser-top-actions (&optional directory explorer-menu)
+  "Return the standard Files browser top-bar actions.
+Includes the Locations switcher menu (when multiple roots are available),
+optional EXPLORER-MENU (`Sort' and `Show hidden'), and the New file or
+folder (`jetpacs.files.new') button scoped to DIRECTORY."
+  (let ((new-args (and (stringp directory)
+                       (jetpacs-files--wire-safe-p directory)
+                       (list :dir directory))))
+    (append
+     (and-let* ((locations (jetpacs-files--locations-menu)))
+       (list locations))
+     (when explorer-menu
+       (list (jetpacs-files-explorer-menu directory)))
+     (list (jetpacs-icon-button
+            "add"
+            (if new-args
+                (jetpacs-action "jetpacs.files.new" :args new-args)
+              (jetpacs-action "jetpacs.files.new"))
+            :content-description "New file or folder")))))
 
 (declare-function jetpacs-launcher-button "jetpacs-launcher" ())
 (defvar jetpacs-chrome-drawer-function)
@@ -775,15 +1437,7 @@ the host surface or assumes the guest owner's application."
                          :back back
                          :actions
                          (append
-                          (and-let* ((locations
-                                     (jetpacs-files--locations-menu)))
-                            (list locations))
-                          (list
-                           (jetpacs-icon-button
-                            "add"
-                            (jetpacs-action "jetpacs.files.new")
-                            :content-description
-                            "New file or folder"))
+                          (jetpacs-files-browser-top-actions nil t)
                           (when (and (featurep 'jetpacs-launcher)
                                      (null jetpacs-chrome-drawer-function))
                             (list (jetpacs-launcher-button))))
@@ -1101,7 +1755,8 @@ amendment #84 — REQUIRED when `editor.sync' is granted, at least 65536)
 governs the document, and `ebp-client-edit-apply' already enforces it
 locally on every splice with a synthetic 1201 `editor-too-large'.  The
 plain rung's /4 JSON-escape division and its `max_event_bytes' term do
-not apply: the seed is a reconnect seed and the save reads the buffer.
+not apply to the document seed.  Inline toolbars save via a metadata-only
+action; legacy registered toolbar IDs retain the full-text on_save path.
 Still bounded by `jetpacs-files-max-bytes', the absolute ceiling a
 generous Companion cannot raise."
   (let ((limit (plist-get (ebp-client-limits client) :max_editor_bytes)))
@@ -1128,6 +1783,7 @@ and the whole of it for a plain-rung file."
   (pcase (downcase (or (file-name-extension true) ""))
     ((or "el" "elc") "elisp")
     ("org" "org")
+    ((or "md" "markdown") "markdown")
     ("py" "python")
     ("rs" "rust")
     ((or "sh" "bash") "shell")
@@ -1194,6 +1850,20 @@ Companion does not advertise the `editor' node, or it negotiated no
          (jetpacs-node-advertised-p "editor" :app)
          (jetpacs-files--sync-cap client))))
 
+(defun jetpacs-files--on-edit-open (client document editor-id _seed prior)
+  "Move the device caret to `:pending-cursor' when a fresh session opens.
+Only acts on a fresh session (`prior' nil) matching `jetpacs-files--edit' so
+resynchronizations never yank the user's live caret."
+  (let ((req jetpacs-files--edit))
+    (when (and (null prior)
+               req
+               (equal (plist-get req :document) document)
+               (equal (plist-get req :editor-id) editor-id)
+               (integerp (plist-get req :pending-cursor)))
+      (let ((cursor (plist-get req :pending-cursor)))
+        (setq jetpacs-files--edit (plist-put req :pending-cursor nil))
+        (ebp-client-edit-move client document editor-id cursor)))))
+
 (defun jetpacs-files--sync-attach (true)
   "Upgrade TRUE's already-recorded edit to the SYNCHRONIZED rung, or not.
 NEVER SIGNALS.  The synchronized rung is an upgrade over an editor that
@@ -1208,7 +1878,8 @@ time.  Attaching BEFORE the push also lands the routing entry before
 the Companion opens the session on node presence, so `edit.open' finds
 a bound buffer and the annotation riders arm on the reseed."
   (condition-case err
-      (let* ((doc (jetpacs-files--document-id true))
+      (let* ((client (jetpacs-client))
+             (doc (jetpacs-files--document-id true))
              ;; The editor id on the wire is the NODE id, because that is
              ;; what the Companion stamps into `edit.open'/`edit.delta'.
              ;; Minted here from the same base the builder claims, so the
@@ -1217,11 +1888,13 @@ a bound buffer and the annotation riders arm on the reseed."
              ;; the session opens, the phone edits, and nothing ever
              ;; reaches the buffer.
              (eid (jetpacs-wire-id "fedit" true))
+             (mark-pos (plist-get jetpacs-files--edit :mark-pos))
              ;; Device-originated opens apply only :safe file-local
              ;; variables — the same rule the read fallback applies.
              (buf (let ((enable-local-variables
                          (and enable-local-variables :safe)))
                     (find-file-noselect true)))
+             (pending-cursor nil)
              (seed (with-current-buffer buf
                      ;; POC 1's prepare-real-buffer discipline: phone
                      ;; keystrokes must not litter #autosave# files —
@@ -1238,6 +1911,10 @@ a bound buffer and the annotation riders arm on the reseed."
                      ;; shift of `(1- (point-min))' on every splice.
                      (save-restriction
                        (widen)
+                       (when (integerp mark-pos)
+                         (goto-char (min (max mark-pos (point-min))
+                                         (point-max)))
+                         (setq pending-cursor (1- (point))))
                        (buffer-substring-no-properties
                         (point-min) (point-max))))))
         ;; The BUFFER is the seed, not the disk: a visiting buffer with
@@ -1250,7 +1927,9 @@ a bound buffer and the annotation riders arm on the reseed."
         ;; save then wrote exactly those bytes.
         (unless (or (string-search "\0" seed)
                     (not (jetpacs-files--wire-safe-p seed)))
-          (ebp-sync-attach (jetpacs-client) doc eid buf)
+          (ebp-sync-attach client doc eid buf)
+          (cl-pushnew #'jetpacs-files--on-edit-open
+                      (ebp-client-edit-open-functions client))
           ;; Amendment #169 (R3), the author-time half of the sender-omit
           ;; rule: this editor presents in the files APP surface, so its
           ;; completion replies may carry `kind' exactly when the app
@@ -1260,17 +1939,31 @@ a bound buffer and the annotation riders arm on the reseed."
           (when (fboundp 'ebp-complete-set-editor-kinds)
             (ebp-complete-set-editor-kinds
              doc eid
-             (and (jetpacs-client)
+             (and client
                   (jetpacs-feature-advertised-p
                    "editor.candidate_kind" :app))))
+          ;; When re-targeting an already-open session on the same document,
+          ;; `edit.open' will not fire again; move the live caret directly.
+          (when (and (integerp pending-cursor)
+                     (ebp-client-editor-text client doc eid))
+            (let ((target pending-cursor))
+              (setq pending-cursor nil)
+              (run-at-time
+               0 nil
+               (lambda ()
+                 (when (and (ebp-client-editor-text client doc eid))
+                   (ebp-client-edit-move client doc eid target))))))
           (setq jetpacs-files--edit
                 (list :path true :seed seed
+                      :disk-seed (plist-get jetpacs-files--edit :disk-seed)
                       :mtime (plist-get jetpacs-files--edit :mtime)
                       :coding (plist-get jetpacs-files--edit :coding)
-                      :mark-pos (plist-get jetpacs-files--edit :mark-pos)
+                      :mark-pos mark-pos
+                      :pending-cursor pending-cursor
                       :return-action
                       (plist-get jetpacs-files--edit :return-action)
-                      :document doc :editor-id eid :buffer buf))
+                      :document doc :editor-id eid :buffer buf
+                      :binding (symbol-name (gensym "files-binding-"))))
           t))
     (error
      (message "jetpacs-files: live editing unavailable: %s"
@@ -1279,8 +1972,9 @@ a bound buffer and the annotation riders arm on the reseed."
 
 (defun jetpacs-files--edit-open (true surface &optional mark-pos return-action)
   "Open TRUE in an editor, or fall back to the read view.
-Three rungs, best first: the SYNCHRONIZED SPEC 19 editor over a real
-buffer, the PLAIN seed-and-save editor, and the read-only buffer host.
+Eligible files use the SYNCHRONIZED SPEC 19 editor or the PLAIN
+seed-and-save editor.  Oversize text uses bounded source pages; other
+ineligible content uses the read-only buffer host.
 Runs in a flow continuation.  Returns the fallback reason symbol, or
 nil when an editor screen was pushed.  A non-regular file (FIFO,
 socket, device) is refused OUTRIGHT — both this read and the
@@ -1314,6 +2008,9 @@ text — the synchronized rung seeds from the buffer, so it keeps them."
          (reason
           (cond
            ((not (file-regular-p true)) 'not-a-file)
+           ((and (jetpacs-files-external-media-p true)
+                 (jetpacs-files-can-open-external-p))
+            'external)
            ((not (jetpacs-files--wire-safe-p true)) 'unencodable)
            ((> size (max cap (or sync-cap 0))) 'oversize)
            ((and buf (buffer-modified-p buf) (not syncable))
@@ -1328,7 +2025,7 @@ text — the synchronized rung seeds from the buffer, so it keeps them."
                  ((> size cap)
                   ;; Past the plain rung's ceiling: sync or nothing.
                   (setq jetpacs-files--edit
-                        (list :path true :seed content
+                        (list :path true :seed content :disk-seed content
                               :mtime (jetpacs-files--mtime-stamp true)
                               :coding coding :mark-pos mark-pos
                               :return-action return-action))
@@ -1337,7 +2034,7 @@ text — the synchronized rung seeds from the buffer, so it keeps them."
                     (setq jetpacs-files--edit nil)
                     'oversize))
                  (t (setq jetpacs-files--edit
-                          (list :path true :seed content
+                          (list :path true :seed content :disk-seed content
                                 :mtime (jetpacs-files--mtime-stamp true)
                                 :coding coding :mark-pos mark-pos
                                 :return-action return-action))
@@ -1348,6 +2045,12 @@ text — the synchronized rung seeds from the buffer, so it keeps them."
      ;; `find-file-noselect' is the same blocking open.
      ((eq reason 'not-a-file)
       (jetpacs-files--op-notify-refused "Open" 'not-a-file surface))
+     ((or (eq reason 'external)
+          (and (eq reason 'binary) (jetpacs-files-can-open-external-p)))
+      (jetpacs-files-open-external true "view" surface))
+     ((eq reason 'oversize)
+      (require 'jetpacs-document)
+      (jetpacs-document-open true surface mark-pos return-action))
      (reason
       (jetpacs-files--read-fallback true surface reason mark-pos))
      (t
@@ -1357,6 +2060,63 @@ text — the synchronized rung seeds from the buffer, so it keeps them."
         (error (message "jetpacs-files: edit push failed: %s"
                         (jetpacs-error-label err))))))
     reason))
+
+(defun jetpacs-files-ensure-current-editor (&optional path)
+  "Refresh the current PATH edit record and live sync binding from its buffer.
+Called before transitioning from a rendered reader presentation back into
+text editing.  When a previous reader toggle closed the Companion's SPEC 19
+session (`edit.close' -> `ebp-sync-detach'), or when an earlier narrowed
+subtree downgraded the session, this re-attaches `ebp-sync' and mints a
+fresh `:binding' while seeding from the live widened buffer so unsaved
+buffer edits survive intact.  When the buffer was saved in-process by a
+reader mutation, `:disk-seed' and `:mtime' refresh as well.  Return non-nil
+when PATH matches the current non-paged edit record."
+  (let* ((req jetpacs-files--edit)
+         (current (plist-get req :path)))
+    (when (and current
+               (null (plist-get req :paged))
+               (or (null path)
+                   (jetpacs-files--same-local-path-p current path)))
+      (let* ((buf (let ((b (plist-get req :buffer)))
+                    (if (buffer-live-p b) b (get-file-buffer current))))
+             (live-text (and (buffer-live-p buf)
+                             (with-current-buffer buf
+                               (save-restriction
+                                 (widen)
+                                 (buffer-substring-no-properties
+                                  (point-min) (point-max)))))))
+        (when (and (buffer-live-p buf)
+                   (not (buffer-modified-p buf))
+                   (stringp live-text))
+          (setq req (plist-put
+                     (plist-put (copy-sequence req) :disk-seed live-text)
+                     :mtime (jetpacs-files--mtime-stamp current)))
+          (setq jetpacs-files--edit req))
+        (let* ((sync-cap (jetpacs-files--sync-cap-for current))
+               (size (if (stringp live-text)
+                         (string-bytes live-text)
+                       (or (file-attribute-size (file-attributes current)) 0)))
+               (wire-ok (or (null live-text)
+                            (and (not (string-search "\0" live-text))
+                                 (jetpacs-files--wire-safe-p live-text))))
+               (syncable (and sync-cap (<= size sync-cap) wire-ok)))
+          (cond
+           (syncable
+            (if (jetpacs-files--synced-buffer current)
+                (when (stringp live-text)
+                  (setq jetpacs-files--edit
+                        (plist-put (copy-sequence jetpacs-files--edit)
+                                   :seed live-text)))
+              (unless (jetpacs-files--sync-attach current)
+                (jetpacs-files-downgrade-current-editor current))))
+           (t
+            (if (or (plist-get req :document) (buffer-live-p buf))
+                (jetpacs-files-downgrade-current-editor current)
+              (when (stringp live-text)
+                (setq jetpacs-files--edit
+                      (plist-put (copy-sequence jetpacs-files--edit)
+                                 :seed live-text)))))))
+        t))))
 
 (defun jetpacs-files--edit-screen (back)
   "Builder for the pushed editor screen, with all app seams applied.
@@ -1372,10 +2132,13 @@ sync, because SPEC 19.3 keeps it as a seed for a NEW session — the
 reconnect-over-a-cached-snapshot case — while forbidding a later
 snapshot from replacing live text."
   (let ((req jetpacs-files--edit))
-    (if (null req)
-        (jetpacs-chrome-screen
-         "Edit" (jetpacs-empty-state :icon "edit_off" :title "Nothing being edited")
-         :back back)
+    (cond
+     ((plist-get req :paged) (jetpacs-document-screen back))
+     ((null req)
+      (jetpacs-chrome-screen
+       "Edit" (jetpacs-empty-state :icon "edit_off" :title "Nothing being edited")
+       :back back))
+     (t
       ;; Amendment #169 (R3): re-register the kind verdict on EVERY
       ;; build — the registry's own invariant.  The sync-attach
       ;; registration alone goes stale on exactly this builder's
@@ -1398,29 +2161,60 @@ snapshot from replacing live text."
                    'jetpacs-files-editor-toolbar-functions path)
                   (and jetpacs-files-editor-toolbar-function
                        (funcall jetpacs-files-editor-toolbar-function path))))
+             (buffer-save (and document (not (stringp toolbar))))
+             (dirty (and buffer-save
+                         (let ((buf (plist-get req :buffer))
+                               (disk-seed (plist-get req :disk-seed)))
+                           (or (and (buffer-live-p buf) (buffer-modified-p buf))
+                               (and (stringp disk-seed)
+                                    (not (equal (plist-get req :seed)
+                                                disk-seed)))))))
+             (toolbar
+              (if buffer-save
+                  (cons (jetpacs-toolbar-item
+                         :label "Save" :icon "save" :bar "top"
+                         :on-tap (jetpacs-action
+                                  "jetpacs.files.save-buffer"
+                                  :args (append
+                                         (list :path path :document document
+                                               :editor-id (plist-get req :editor-id)
+                                               :binding (plist-get req :binding)
+                                               :mtime (plist-get req :mtime))
+                                         (when dirty '(:dirty t)))))
+                        toolbar)
+                toolbar))
              (body (or (run-hook-with-args-until-success
                         'jetpacs-files-editor-body-functions path)
-                       (jetpacs-editor
-                        ;; The SAME base the sync attach registered its
-                        ;; routing key under (see `jetpacs-files--sync-attach').
-                        (jetpacs-claim-node-id
-                         (or (plist-get req :editor-id)
-                             (jetpacs-wire-id "fedit" path)))
-                        :document document
-                        ;; An `fboundp'/`boundp' seam, never a require:
-                        ;; `jetpacs-connect' adopts the capf harvester
-                        ;; when it is loaded, and asking for completions
-                        ;; nothing can answer only buys round trips.
-                        :complete (and document
-                                       (fboundp 'ebp-complete-edit-complete)
-                                       (bound-and-true-p ebp-complete-enabled)
-                                       t)
-                        :syntax (jetpacs-files--syntax-for path)
-                        :value (plist-get req :seed)
-                        :toolbar toolbar
-                        :on-save (jetpacs-action "jetpacs.files.save"
-                                                 :args (list :path path
-                                                             :mtime (plist-get req :mtime))))))
+                       (jetpacs-column
+                        (jetpacs-with-attrs
+                         (jetpacs-editor
+                          ;; The SAME base the sync attach registered its
+                          ;; routing key under (see `jetpacs-files--sync-attach').
+                          (jetpacs-claim-node-id
+                           (or (plist-get req :editor-id)
+                               (jetpacs-wire-id "fedit" path)))
+                          :document document
+                          ;; An `fboundp'/`boundp' seam, never a require:
+                          ;; `jetpacs-connect' adopts the capf harvester
+                          ;; when it is loaded, and asking for completions
+                          ;; nothing can answer only buys round trips.
+                          :complete (and document
+                                         (fboundp 'ebp-complete-edit-complete)
+                                         (bound-and-true-p ebp-complete-enabled)
+                                         t)
+                          :syntax (jetpacs-files--syntax-for path)
+                          :value (plist-get req :seed)
+                          ;; The user's line-number preference, as every
+                          ;; other editor host honors it.  Absent when off,
+                          ;; which is the SPEC default, not an explicit false.
+                          :line-numbers (and jetpacs-line-numbers t)
+                          :toolbar toolbar
+                          :on-save (unless buffer-save
+                                     (jetpacs-action "jetpacs.files.save"
+                                                     :args (list :path path
+                                                                 :mtime (plist-get req :mtime)))))
+                         :weight 1)
+                        :fill t)))
              (actions (apply #'append
                              (mapcar (lambda (f) (funcall f path))
                                      jetpacs-files-editor-actions-functions)))
@@ -1433,7 +2227,7 @@ snapshot from replacing live text."
          body
          :actions actions
          :fab fab
-         :back (or (plist-get req :return-action) back))))))
+         :back (or (plist-get req :return-action) back)))))))
 
 ;;;; The five ops (F3)
 ;;
@@ -1581,6 +2375,8 @@ of silently falling back to permanent deletion."
 (defun jetpacs-files--op-finish (surface)
   "Re-push SURFACE after an op; already on a timer stack, so directly."
   (jetpacs-files--invalidate-browse-cache)
+  (when (fboundp 'ebp-org-cache-invalidate)
+    (ebp-org-cache-invalidate))
   (condition-case err
       (jetpacs-shell-push surface)
     (error (message "jetpacs-files: op push failed: %s"
@@ -1672,40 +2468,311 @@ natively — the copy is a REGULAR file with the target's content."
             surface)))
   (jetpacs-files--op-finish surface))
 
+(defvar org-element-cache-persistent)
+(declare-function vulpea-db-update-file "ext:vulpea-db-extract" (file))
+(declare-function vulpea-db-sync-full-scan "ext:vulpea-db" (&optional arg))
+
+(defun jetpacs-files--purge-deleted-entry (act dirp)
+  "Kill live buffers visiting deleted ACT (or under it when DIRP) and sync index."
+  (let* ((true (condition-case nil (file-truename act) (error act)))
+         (dir-prefix (and dirp (file-name-as-directory act)))
+         (true-prefix (and dirp (file-name-as-directory true))))
+    (dolist (buf (buffer-list))
+      (when-let* ((bfn (buffer-file-name buf)))
+        (let ((btrue (condition-case nil (file-truename bfn) (error bfn))))
+          (when (or (equal bfn act)
+                    (equal btrue true)
+                    (and dir-prefix (string-prefix-p dir-prefix bfn))
+                    (and true-prefix (string-prefix-p true-prefix btrue)))
+            (with-current-buffer buf
+              (set-buffer-modified-p nil))
+            (ignore-errors (kill-buffer buf)))))))
+  (when (featurep 'vulpea)
+    (let ((org-element-cache-persistent nil))
+      (when (and (not dirp) (fboundp 'vulpea-db-update-file))
+        (ignore-errors (vulpea-db-update-file act)))
+      (when (fboundp 'vulpea-db-sync-full-scan)
+        (ignore-errors (vulpea-db-sync-full-scan))))))
+
+(defun jetpacs-files--delete-entry (raw-path surface)
+  "Validate and delete RAW-PATH on SURFACE; return action status symbol.
+Acts on the literal directory entry (symlink-safe) and invalidates caches
+before returning `accepted', `stale', or `rejected'."
+  (condition-case err
+      (let ((act (jetpacs-files--check-op raw-path nil)))
+        (cond
+         ((not (or (file-symlink-p act) (file-exists-p act)))
+          ;; The row the user confirmed no longer names anything:
+          ;; the snapshot is outdated, which is what stale MEANS.
+          ;; (A DANGLING link still names an entry — deletable.)
+          'stale)
+         (t
+          (let ((dirp (and (not (file-symlink-p act))
+                           (file-directory-p act))))
+            (cond
+             ;; The explicit symlink leg is mandatory, not just for
+             ;; not-following: `delete-directory' RECURSIVE on a
+             ;; link skips recursion and rmdirs under `files--force'
+             ;; (30.1 files.el) — a silent no-op.
+             ((file-symlink-p act) (delete-file act))
+             (dirp (delete-directory act t))
+             (t (delete-file act)))
+            (jetpacs-files--purge-deleted-entry act dirp))
+          (jetpacs-shell-notify
+           (format "Deleted %s"
+                   (jetpacs-scalar-text
+                    (file-name-nondirectory (directory-file-name act))))
+           surface)
+          (jetpacs-files--invalidate-browse-cache)
+          (when (fboundp 'ebp-org-cache-invalidate)
+            (ebp-org-cache-invalidate))
+          'accepted)))
+    (ebp-path-refused
+     (jetpacs-files--op-notify-refused "Delete" (cadr err) surface)
+     'rejected)
+    (error
+     (jetpacs-shell-notify
+      (format "Delete failed: %s" (jetpacs-error-label err)) surface)
+     'rejected)))
+
+(defun jetpacs-files--confirm-delete-show (path surface)
+  "Show a two-step confirmation dialog before deleting PATH on SURFACE."
+  (when-let* ((client (jetpacs-client)))
+    (let* ((shown (jetpacs-scalar-text
+                   (file-name-nondirectory (directory-file-name path))))
+           (dirp (and (not (file-symlink-p path))
+                      (file-directory-p path)))
+           (heading (if dirp
+                        (format "Delete %s and everything in it?" shown)
+                      (format "Delete %s?" shown))))
+      (ebp-client-dialog-show
+       client
+       (format "files-del-%s-%d" (abs (sxhash path))
+               (cl-incf jetpacs-files--dialog-seq))
+       (jetpacs-column
+        (jetpacs-text heading :style "title")
+        (jetpacs-text "This permanently deletes the item from disk."
+                      :style "caption" :color "outline")
+        (jetpacs-row
+         (jetpacs-button "Cancel" (jetpacs-dialog-dismiss)
+                         :variant "tonal")
+         (jetpacs-button "Delete" (jetpacs-dialog-submit :value "confirm")
+                         :variant "text" :color "error" :icon "delete")
+         :spacing 8 :arrange "end")
+        :spacing 12)
+       :callback
+       (lambda (status result _error)
+         (when (and (equal status "submitted")
+                    (equal (plist-get result :value) "confirm"))
+           (jetpacs-flow-begin
+            surface
+            (lambda ()
+              (jetpacs-files--delete-entry path surface)
+              (jetpacs-files--op-finish surface)))))))))
+
+(defun jetpacs-files--properties-row (label value &optional selectable)
+  "Build one key-value row for `jetpacs-files--properties-show'."
+  (jetpacs-column
+   (jetpacs-text label :style "label" :color "outline")
+   (jetpacs-text (jetpacs-scalar-text value)
+                 :style "body" :selectable selectable)
+   :spacing 2))
+
+(defun jetpacs-files--properties-show (path surface)
+  "Show a file/folder Properties dialog for PATH on SURFACE."
+  (when-let* ((client (jetpacs-client)))
+    (let* ((attrs (ignore-errors (file-attributes path 'string)))
+           (symlink-target (and attrs (stringp (file-attribute-type attrs))
+                                (file-attribute-type attrs)))
+           (dirp (and (not symlink-target) (file-directory-p path)))
+           (shown (jetpacs-scalar-text
+                   (file-name-nondirectory (directory-file-name path))))
+           (parent (abbreviate-file-name
+                    (file-name-directory (directory-file-name path))))
+           (kind (if symlink-target
+                     (format "Symbolic link → %s" symlink-target)
+                   (jetpacs-files-type-label path dirp)))
+           (size-str
+            (cond
+             (dirp
+              (pcase-let ((`(,cnt . ,capped)
+                           (jetpacs-files-directory-item-count path)))
+                (format "%d%s item%s" cnt (if capped "+" "")
+                        (if (= cnt 1) "" "s"))))
+             (attrs
+              (let ((bytes (or (file-attribute-size attrs) 0)))
+                (format "%s (%d bytes)"
+                        (file-size-human-readable bytes) bytes)))
+             (t "Unknown")))
+           (mtime (and attrs (file-attribute-modification-time attrs)))
+           (mtime-str
+            (if mtime
+                (format "%s (%s)"
+                        (format-time-string "%Y-%m-%d %H:%M" mtime)
+                        (jetpacs-files-short-age mtime))
+              "Unknown"))
+           (modes (or (and attrs (file-attribute-modes attrs)) "Unknown")))
+      (ebp-client-dialog-show
+       client
+       (format "files-props-%s-%d" (abs (sxhash path))
+               (cl-incf jetpacs-files--dialog-seq))
+       (jetpacs-column
+        (jetpacs-text shown :style "title")
+        (jetpacs-files--properties-row "Kind" kind)
+        (jetpacs-files--properties-row "Location" parent t)
+        (jetpacs-files--properties-row "Full path"
+                                       (abbreviate-file-name path) t)
+        (jetpacs-files--properties-row (if dirp "Contents" "Size") size-str)
+        (jetpacs-files--properties-row "Last modified" mtime-str)
+        (jetpacs-files--properties-row "Permissions" modes)
+        (jetpacs-row
+         (jetpacs-button "Copy path"
+                         (jetpacs-dialog-submit :value "copy-path")
+                         :variant "tonal" :icon "content_copy")
+         (jetpacs-button "Close" (jetpacs-dialog-dismiss))
+         :spacing 8 :arrange "end")
+        :spacing 8)
+       :callback
+       (lambda (status result _error)
+         (when (and (equal status "submitted")
+                    (equal (plist-get result :value) "copy-path"))
+           (kill-new path)
+           (jetpacs-shell-notify "Copied path to kill ring" surface)))))))
+
 (defconst jetpacs-files--menu-ops
   '(("rename"    "Rename"    jetpacs-files--op-rename)
     ("move"      "Move"      jetpacs-files--op-move)
     ("duplicate" "Duplicate" jetpacs-files--op-duplicate))
   "The long-press menu: (KEY LABEL FN), FN of (PATH SURFACE) in a flow.
-Delete is deliberately absent — it has a better home (the row button
-with descriptor `:confirm') and must keep working without the dialog
-capability.")
+Delete is absent from the default skin — it uses the row button with
+descriptor `:confirm' unless a caller opts into `:menu-delete'.")
 
-(defun jetpacs-files--ops-menu-show (path surface)
-  "Raise the single 18.1 ops dialog for PATH.
-Rows conclude via `jetpacs-dialog-submit'; the callback re-enters a
-fresh device flow (`jetpacs-flow-begin' — an ebp callback's stack has
-no dispatch to inherit from) and runs the op."
+(defun jetpacs-files--ops-menu-summary (path)
+  "Return a short metadata summary line for PATH in the extended ops menu."
+  (let* ((attrs (ignore-errors (file-attributes path)))
+         (dirp (and (not (file-symlink-p path)) (file-directory-p path)))
+         (kind (jetpacs-files-type-label path dirp))
+         (size (and (not dirp) attrs
+                    (file-size-human-readable
+                     (or (file-attribute-size attrs) 0))))
+         (age (and attrs
+                   (jetpacs-files-short-age
+                    (file-attribute-modification-time attrs)))))
+    (string-join
+     (delq nil (list kind size (and age (format "Edited %s" age))))
+     " · ")))
+
+(defun jetpacs-files--ops-menu-show
+    (path surface &optional include-delete include-details)
+  "Raise the single 18.1 ops dialog for PATH on SURFACE.
+When INCLUDE-DELETE or INCLUDE-DETAILS is non-nil, include a metadata
+summary plus `Properties' and/or `Delete…' (confirmed in a second step).
+Rows conclude via `jetpacs-dialog-submit'; the callback re-enters a fresh
+device flow (`jetpacs-flow-begin') and runs the selected op."
   (when-let* ((client (jetpacs-client)))
-    (ebp-client-dialog-show
-     client
-     (format "files-%s-%d" (abs (sxhash path))
-             (cl-incf jetpacs-files--dialog-seq))
-     (apply #'jetpacs-column
-            (jetpacs-text (jetpacs-scalar-text
-                           (file-name-nondirectory (directory-file-name path)))
-                          :style "title")
-            (append
-             (mapcar (pcase-lambda (`(,key ,label ,_fn))
-                       (jetpacs-button label (jetpacs-dialog-submit :value key)))
-                     jetpacs-files--menu-ops)
-             (list (jetpacs-button "Cancel" (jetpacs-dialog-dismiss)))))
-     :callback
-     (lambda (status result _error)
-       (when-let* (((equal status "submitted"))
-                   (key (plist-get result :value))
-                   (op (nth 2 (assoc key jetpacs-files--menu-ops))))
-         (jetpacs-flow-begin surface (lambda () (funcall op path surface))))))))
+    (let ((extended (or include-delete include-details))
+          (external-ok (and (file-regular-p path)
+                            (jetpacs-files-can-open-external-p))))
+      (ebp-client-dialog-show
+       client
+       (format "files-%s-%d" (abs (sxhash path))
+               (cl-incf jetpacs-files--dialog-seq))
+       (apply #'jetpacs-column
+              (append
+               (list (jetpacs-text
+                      (jetpacs-scalar-text
+                       (file-name-nondirectory (directory-file-name path)))
+                      :style "title"))
+               (when extended
+                 (list (jetpacs-text
+                        (jetpacs-scalar-text
+                         (jetpacs-files--ops-menu-summary path))
+                        :style "caption" :color "outline")))
+               (when external-ok
+                 (list (jetpacs-button
+                        "Open with…"
+                        (jetpacs-dialog-submit :value "open-external")
+                        :variant "tonal" :icon "open_in_new")
+                       (jetpacs-button
+                        "Share…"
+                        (jetpacs-dialog-submit :value "share-external")
+                        :variant "tonal" :icon "share")))
+               (when include-details
+                 (list (jetpacs-button
+                        "Properties"
+                        (jetpacs-dialog-submit :value "properties")
+                        :variant "tonal" :icon "info")))
+               (mapcar (pcase-lambda (`(,key ,label ,_fn))
+                         (if extended
+                             (jetpacs-button
+                              label (jetpacs-dialog-submit :value key)
+                              :variant "tonal"
+                              :icon (pcase key
+                                      ("rename" "drive_file_rename_outline")
+                                      ("move" "drive_file_move")
+                                      ("duplicate" "file_copy")))
+                           (jetpacs-button
+                            label (jetpacs-dialog-submit :value key))))
+                       jetpacs-files--menu-ops)
+               (when include-delete
+                 (list (jetpacs-button
+                        "Delete…"
+                        (jetpacs-dialog-submit :value "delete")
+                        :variant "text" :color "error" :icon "delete")))
+               (list (jetpacs-button "Cancel" (jetpacs-dialog-dismiss)))
+               (when extended (list :spacing 6))))
+       :callback
+       (lambda (status result _error)
+         (when-let* (((equal status "submitted"))
+                     (key (plist-get result :value)))
+           (cond
+            ((and external-ok (equal key "open-external"))
+             (jetpacs-flow-begin
+              surface
+              (lambda () (jetpacs-files-open-external path "view" surface))))
+            ((and external-ok (equal key "share-external"))
+             (jetpacs-flow-begin
+              surface
+              (lambda () (jetpacs-files-open-external path "send" surface))))
+            ((and include-details (equal key "properties"))
+             (jetpacs-flow-begin
+              surface
+              (lambda () (jetpacs-files--properties-show path surface))))
+            ((and include-delete (equal key "delete"))
+             (jetpacs-flow-begin
+              surface
+              (lambda () (jetpacs-files--confirm-delete-show path surface))))
+            (t
+             (when-let* ((op (nth 2 (assoc key jetpacs-files--menu-ops))))
+               (jetpacs-flow-begin
+                surface (lambda () (funcall op path surface))))))))))))
+
+(defun jetpacs-files--op-new-folder (dir surface)
+  "Create a subfolder in DIR; folder name is a single bridged prompt."
+  (let ((name (string-trim
+               (condition-case nil
+                   (read-string (format "New folder in %s: "
+                                        (abbreviate-file-name dir)))
+                 (quit "")))))
+    (cond
+     ((string-empty-p name)
+      (jetpacs-shell-notify "Create folder cancelled" surface))
+     ((not (jetpacs-files-segment-p name))
+      (jetpacs-shell-notify "Folder name must be a single name, without '/'"
+                            surface))
+     (t
+      (condition-case err
+          (let ((target (jetpacs-files--check (expand-file-name name dir)
+                                              'absent)))
+            (make-directory target)
+            (jetpacs-shell-notify (format "Created folder %s" name) surface))
+        (ebp-path-refused
+         (jetpacs-files--op-notify-refused "Create" (cadr err) surface))
+        (error
+         (jetpacs-shell-notify
+          (format "Create failed: %s" (jetpacs-error-label err))
+          surface))))))
+  (jetpacs-files--op-finish surface))
 
 (defun jetpacs-files--op-new (dir surface)
   "Create a file or folder in DIR; name and kind are bridged prompts.
@@ -1741,6 +2808,195 @@ Runs inside a device flow."
                     (format "Create failed: %s" (jetpacs-error-label err))
                     surface))))))))
   (jetpacs-files--op-finish surface))
+
+(defun jetpacs-files--save (args params &optional live-buffer)
+  "Persist ARGS on PARAMS' surface, returning a durable action status.
+LIVE-BUFFER is an engine-validated document buffer, never a wire argument.
+It allows bounded page edits and synchronized saves without a full-text event."
+  (let ((surface (jetpacs-files--event-surface params))
+        (value (if live-buffer "" (plist-get args :value)))
+        (durable nil)
+        (stamp (plist-get args :mtime)))
+    (condition-case err
+        (let ((true (jetpacs-files--check (plist-get args :path) nil)))
+          (cond
+           ((not (stringp value)) 'rejected)
+           ((> (string-bytes value) jetpacs-files-max-bytes)
+            ;; #138: the write is the interpretation; bound it even
+            ;; though a conforming Companion could not have sent it.
+            (jetpacs-shell-notify "Save too large" surface)
+            'rejected)
+           ((not (equal stamp (jetpacs-files--mtime-stamp true)))
+            ;; Changed — or vanished — on disk since the editor
+            ;; opened: the seed the user edited is outdated, and the
+            ;; newer state is NOT written over.
+            (jetpacs-shell-notify "File changed on disk — not saved"
+                                  surface)
+            'stale)
+           ((not (file-writable-p true))
+            ;; REFUSE BEFORE MUTATING anything.  The old buffer
+            ;; route reached `save-buffer''s interactive recovery
+            ;; (30.1 files.el `basic-save-buffer-2': "File %s is
+            ;; write-protected; try to save anyway?") AFTER the
+            ;; buffer was already replaced, leaving the desktop
+            ;; buffer holding the device's text as unsaved edits.
+            (jetpacs-files--op-notify-refused "Save" 'unwritable surface)
+            'rejected)
+           (t
+            (let* ((buf (get-file-buffer true))
+                   ;; The leg selector.  Nil until an editor screen
+                   ;; actually attaches a buffer, so this whole
+                   ;; branch is today's plain save, unchanged.
+                   (synced (or live-buffer (jetpacs-files--synced-buffer true)))
+                   (written value))
+              ;; The desktop-modified refusal belongs to the PLAIN
+              ;; leg ALONE.  A synchronized buffer is INTENTIONALLY
+              ;; modified — that is what every device keystroke does
+              ;; to it — so leaving this gate unscoped would refuse
+              ;; every synced save forever.
+              (if (and (null synced) buf (buffer-modified-p buf))
+                  (progn
+                    (jetpacs-shell-notify
+                     "Unsaved desktop edits — not saved" surface)
+                    'rejected)
+                ;; SYNCHRONIZED: flush FIRST, so an edit the tracker
+                ;; has seen but not yet sent is IN the text written
+                ;; below.  Deliberately OUTSIDE the coding binding
+                ;; that follows: that binding exists for the write
+                ;; and must not span a send.  `process-send-string'
+                ;; is re-entrant — a frame large enough to fill the
+                ;; socket buffer blocks in `send_process', which
+                ;; spins in `wait_reading_process_output', which runs
+                ;; timers, and jsonrpc.el dispatches from timers — so
+                ;; a flush inside the binding could run inbound
+                ;; handlers with the edited file's coding still in
+                ;; force over their own I/O.  The wire itself was
+                ;; never at risk: `ebp-connect' pins the socket
+                ;; `:coding utf-8-unix' at creation, and that, not
+                ;; the ambient binding, is what encodes a frame.
+                (when synced
+                  ;; Files persists with `write-region', not
+                  ;; `save-buffer', so mode apps needing a
+                  ;; correctness-critical pre-write transform use
+                  ;; this explicit seam.  It is intentionally NOT
+                  ;; isolated: a failed encryption pass, for
+                  ;; example, must abort before cleartext lands.
+                  (run-hook-with-args
+                   'jetpacs-files-before-buffer-save-hook true synced)
+                  (ebp-sync-flush synced))
+                ;; THE WRITE COMES FIRST, and it is always
+                ;; `write-region' — never `save-buffer', whose
+                ;; recovery prompts signal `inhibited-interaction'
+                ;; under the dispatch's no-prompt regime.  The
+                ;; file's own coding (captured at open) rides the
+                ;; write while the edit record is still current —
+                ;; the mtime gate above already proved the file
+                ;; unchanged since that open; nil keeps the
+                ;; ambient behavior.
+                (let ((coding-system-for-write
+                       (and (equal (plist-get jetpacs-files--edit :path)
+                                   true)
+                            (plist-get jetpacs-files--edit :coding))))
+                  (if synced
+                      ;; Write the BUFFER, not `value': the buffer is
+                      ;; the superset — it also carries whatever
+                      ;; Emacs itself changed since the device's last
+                      ;; delta.
+                      (with-current-buffer synced
+                        ;; WIDEN, or a narrowed buffer saves only its
+                        ;; accessible portion OVER the whole file:
+                        ;; both `buffer-substring-no-properties' and
+                        ;; `write-region' honor the restriction.  The
+                        ;; snapshot is inside the widen too — the
+                        ;; seed must describe what actually landed on
+                        ;; disk, or the next reseed hands the device
+                        ;; truncated text.  The flag and the modtime
+                        ;; are buffer-global and stay outside; the
+                        ;; user's own restriction is restored.
+                        (save-restriction
+                          (widen)
+                          (setq written
+                                (unless (plist-get jetpacs-files--edit :paged)
+                                  (buffer-substring-no-properties
+                                   (point-min) (point-max))))
+                          (write-region (point-min) (point-max) true
+                                        nil 'silent)
+                          (setq durable t))
+                        (set-buffer-modified-p nil)
+                        (set-visited-file-modtime))
+                    (write-region value nil true nil 'silent)
+                    (setq durable t)))
+                ;; Only once the write is durable does a visiting
+                ;; (already-unmodified) buffer get refreshed:
+                ;; `revert-buffer' re-reads, widens, updates the
+                ;; visited modtime and clears the modified flag.  A
+                ;; refresh failure must NOT flip a durable
+                ;; `accepted' (14.4 makes the answer permanent).
+                ;; NEVER on the synced leg: a re-read is a buffer
+                ;; change track-changes sees as a local edit and
+                ;; echoes back as a spurious `edit.apply'.  The
+                ;; write above already cleared the flag and stamped
+                ;; the modtime, which is all the revert was for.
+                (when (and buf (null synced))
+                  (condition-case rerr
+                      (with-current-buffer buf
+                        (revert-buffer :ignore-auto :noconfirm
+                                       :preserve-modes))
+                    (error
+                     (message "jetpacs-files: buffer refresh failed: %s"
+                              (jetpacs-error-label rerr)))))
+                ;; Effect durable -> accepted (14.4).  Keep the edit
+                ;; state coherent for the NEXT save: a fresh stamp
+                ;; and the text just written.  Under sync that text
+                ;; is only a RECONNECT SEED — SPEC.md:3199-3201 makes
+                ;; `value' seed a NEW session and forbids a later
+                ;; snapshot from replacing live text — so the record
+                ;; is edited in place rather than rebuilt, and the
+                ;; session keys the builder emits survive.
+                (when (equal (plist-get jetpacs-files--edit :path) true)
+                  (setq jetpacs-files--edit
+                        (plist-put
+                         (plist-put
+                          (plist-put (copy-sequence jetpacs-files--edit)
+                                     :seed written)
+                          :disk-seed written)
+                         :mtime (jetpacs-files--mtime-stamp true))))
+                ;; ISOLATED: the write is already durable, so a
+                ;; third-party seam subscriber that signals must not
+                ;; turn this into `rejected' — SPEC 14.4 makes that
+                ;; PERMANENT, and the Companion would re-deliver a
+                ;; save that already landed.  (Caught by the F4 gate:
+                ;; a broken subscriber flipped an accepted save.)
+                (jetpacs-run-isolated 'jetpacs-files-after-save-hook
+                                      true)
+                (jetpacs-shell-notify
+                 (if (and user-init-file
+                          (file-exists-p user-init-file)
+                          (file-equal-p true user-init-file))
+                     ;; Re-loading init mid-session never applies
+                     ;; cleanly; the honest instruction is a restart.
+                     (if (jetpacs-bundled-p)
+                         "Saved init — restart the engine in Jetpacs Settings to apply config changes"
+                       "Saved init — restart Emacs to apply config changes")
+                   (format "Saved %s"
+                           (jetpacs-scalar-text
+                            (file-name-nondirectory true))))
+                 surface)
+                (jetpacs-files--invalidate-browse-cache)
+                (jetpacs-files--repush surface)
+                'accepted)))))
+      (ebp-path-refused
+       (jetpacs-files--op-notify-refused "Save" (cadr err) surface)
+       'rejected)
+      (error
+       (if durable
+           (progn
+             (message "jetpacs-files: saved; refresh failed: %s"
+                      (jetpacs-error-label err))
+             'accepted)
+         (jetpacs-shell-notify
+          (format "Save failed: %s" (jetpacs-error-label err)) surface)
+         'rejected)))))
 
 ;;;; Actions (decision D2: validate -> status now; effects that can
 ;;;; prompt or push run from the flow continuation)
@@ -1792,19 +3048,25 @@ leave the Files surface; nil preserves Files' native offline view switching."
                 #'jetpacs-files--screen)))
         (when (and browser-fab (not (jetpacs-root-node-p browser-fab)))
           (error "jetpacs-files-open-path: BROWSER-FAB must be a typed node"))
-        (if (file-directory-p true)
-            ;; A directory path routes to cd semantics: the browse screen is
-            ;; the directory UI, and keeping dired buffers out of the drill
-            ;; host keeps one directory from holding the same literal node
-            ;; keys in two views of a surface.
-            (progn
-              (setq jetpacs-files--dir (file-name-as-directory true))
-              (if browser-id
-                  (jetpacs-flow-continue
-                   (lambda ()
-                     (jetpacs-chrome-push-screen
-                      surface browser-id browser-builder)))
-                (jetpacs-files--repush surface)))
+        (cond
+         ((file-directory-p true)
+          ;; A directory path routes to cd semantics: the browse screen is
+          ;; the directory UI, and keeping dired buffers out of the drill
+          ;; host keeps one directory from holding the same literal node
+          ;; keys in two views of a surface.
+          (setq jetpacs-files--dir (file-name-as-directory true))
+          (if browser-id
+              (jetpacs-flow-continue
+               (lambda ()
+                 (jetpacs-chrome-push-screen
+                  surface browser-id browser-builder)))
+            (jetpacs-files--repush surface)))
+         ((and (jetpacs-files-external-media-p true)
+               (jetpacs-files-can-open-external-p))
+          (jetpacs-flow-continue
+           (lambda ()
+             (jetpacs-files-open-external true "view" surface))))
+         (t
           ;; The whole effect lives in the flow continuation: eligibility
           ;; stats and reads the file, the read fallback can PROMPT (changed
           ;; on disk), and JC-4a bridges prompts to the device only there.
@@ -1819,11 +3081,15 @@ leave the Files surface; nil preserves Files' native offline view switching."
                (jetpacs-chrome-stage-screen surface browser-id browser-builder))
              (let ((reason (jetpacs-files--edit-open
                             true surface mark-pos return-action)))
-               (when (and browser-id (eq reason 'not-a-file))
+               (when (and browser-id
+                          (or (eq reason 'not-a-file)
+                              (eq reason 'external)
+                              (and (eq reason 'binary)
+                                   (jetpacs-files-can-open-external-p))))
                  (let ((resolved (jetpacs-shell--resolve-surface surface)))
                    (jetpacs-chrome--push-quietly
                     resolved
-                    (caar (gethash resolved jetpacs-chrome--stacks)))))))))
+                    (caar (gethash resolved jetpacs-chrome--stacks))))))))))
         'accepted)
     (ebp-path-refused
      (jetpacs-shell-notify (format "File refused: %s" (cadr err)) surface)
@@ -1889,15 +3155,18 @@ cross-surface return state when accepted.  Optional RETURN-VERB overrides
   (if (or (not (stringp path))
           (and position (not (integerp position))))
       'rejected
-    (let* ((origin (jetpacs-files--origin-surface))
-           (status
-            (jetpacs-files-open-path
-             path (jetpacs-files-surface) position
-             jetpacs-files-document-return-screen nil
-             (jetpacs-files-return-action origin return-verb))))
-      (when (eq status 'accepted)
-        (setq jetpacs-files--return-armed (or origin t)))
-      status)))
+    (let ((origin (jetpacs-files--origin-surface)))
+      (if (and (jetpacs-files-external-media-p path)
+               (jetpacs-files-can-open-external-p))
+          (jetpacs-files-open-path path (or origin (jetpacs-files-surface)))
+        (let ((status
+               (jetpacs-files-open-path
+                path (jetpacs-files-surface) position
+                jetpacs-files-document-return-screen nil
+                (jetpacs-files-return-action origin return-verb))))
+          (when (eq status 'accepted)
+            (setq jetpacs-files--return-armed (or origin t)))
+          status)))))
 
 (defun jetpacs-files--on-open-document (args params)
   "Open ARGS' `:path' at optional `:position' as a cross-app document.
@@ -1918,11 +3187,15 @@ presents the Files surface on a Companion that negotiates
 handler never trusts PATH because it came from a rendered row; it is
 revalidated against the effective roots.  nil unless PATH is a string."
   (and (stringp path)
-       (jetpacs-shell-action-opening-surface
-        "jetpacs.files.open-document" (jetpacs-files-surface)
-        :args (if position
-                  (list :path path :position position)
-                (list :path path)))))
+       (let ((args (if position
+                       (list :path path :position position)
+                     (list :path path))))
+         (if (and (jetpacs-files-external-media-p path)
+                  (jetpacs-files-can-open-external-p))
+             (jetpacs-action "jetpacs.files.open-document" :args args)
+           (jetpacs-shell-action-opening-surface
+            "jetpacs.files.open-document" (jetpacs-files-surface)
+            :args args)))))
 
 ;; Ownerless on purpose: an owned verb is refused from every surface but
 ;; its owner's (SPEC 14.4 / D1), and this one is rendered by other apps.
@@ -1990,12 +3263,35 @@ revalidated against the effective roots.  nil unless PATH is a string."
                                  surface)
            'rejected)))))
 
-(jetpacs-defaction "jetpacs.files.open"
+  (jetpacs-defaction "jetpacs.files.open"
     (lambda (args params)
       (jetpacs-files-open-path
        (plist-get args :path)
        (jetpacs-files--event-surface params)
        (plist-get args :mark-pos))))
+
+  (jetpacs-defaction "jetpacs.files.open-external"
+    (lambda (args params)
+      (let ((path (plist-get args :path))
+            (mode (plist-get args :mode))
+            (surface (jetpacs-files--event-surface params)))
+        (if (not (stringp path))
+            'rejected
+          (condition-case err
+              (let ((true (jetpacs-files--check path)))
+                (if (not (file-regular-p true))
+                    (progn
+                      (jetpacs-files--op-notify-refused
+                       "Open" 'not-a-file surface)
+                      'rejected)
+                  (jetpacs-flow-continue
+                   (lambda ()
+                     (jetpacs-files-open-external true mode surface)))
+                  'accepted))
+            (ebp-path-refused
+             (jetpacs-files--op-notify-refused "Open" (cadr err) surface)
+             'rejected)))))
+    :doc "Open or share a root-validated file in Android's native chooser")
 
   (jetpacs-defaction "jetpacs.files.refresh"
     (lambda (_args params)
@@ -2008,7 +3304,9 @@ revalidated against the effective roots.  nil unless PATH is a string."
     ;; without it there is no non-blocking way to offer the menu, so
     ;; say so rather than hang (the sections precedent).
     (lambda (args params)
-      (let ((surface (jetpacs-files--event-surface params)))
+      (let ((surface (jetpacs-files--event-surface params))
+            (inc-del (and (plist-get args :include_delete) t))
+            (inc-det (and (plist-get args :include_details) t)))
         (cond
          ((not (jetpacs-granted-p "surfaces.dialog"))
           (jetpacs-shell-notify "Needs the dialog capability" surface)
@@ -2018,12 +3316,20 @@ revalidated against the effective roots.  nil unless PATH is a string."
               ;; Both-sides validation, and the ACT path — the literal
               ;; entry, not the truename — is what the menu's ops get:
               ;; an op on a symlink row must touch the link itself.
-              (let ((act (jetpacs-files--check-op (plist-get args :path))))
-                ;; The dialog itself is a request; raising it from the
-                ;; continuation keeps this handler's reply prompt (D2).
-                (jetpacs-flow-continue
-                 (lambda () (jetpacs-files--ops-menu-show act surface)))
-                'accepted)
+              (let ((act (if inc-del
+                             (jetpacs-files--check-op (plist-get args :path)
+                                                      nil)
+                           (jetpacs-files--check-op (plist-get args :path)))))
+                (if (and inc-del
+                         (not (or (file-symlink-p act) (file-exists-p act))))
+                    'stale
+                  ;; The dialog itself is a request; raising it from the
+                  ;; continuation keeps this handler's reply prompt (D2).
+                  (jetpacs-flow-continue
+                   (lambda ()
+                     (jetpacs-files--ops-menu-show act surface
+                                                   inc-del inc-det)))
+                  'accepted))
             (ebp-path-refused
              (jetpacs-files--op-notify-refused "Menu" (cadr err) surface)
              'rejected)))))))
@@ -2038,44 +3344,17 @@ revalidated against the effective roots.  nil unless PATH is a string."
     ;; LITERAL entry — a symlink row is UNLINKED, never followed (the
     ;; truename route once recursively wiped a link's target tree).
     (lambda (args params)
-      (let ((surface (jetpacs-files--event-surface params)))
-        (condition-case err
-            (let ((act (jetpacs-files--check-op (plist-get args :path) nil)))
-              (cond
-               ((not (or (file-symlink-p act) (file-exists-p act)))
-                ;; The row the user confirmed no longer names anything:
-                ;; the snapshot is outdated, which is what stale MEANS.
-                ;; (A DANGLING link still names an entry — deletable.)
-                'stale)
-               (t
-                (cond
-                 ;; The explicit symlink leg is mandatory, not just for
-                 ;; not-following: `delete-directory' RECURSIVE on a
-                 ;; link skips recursion and rmdirs under `files--force'
-                 ;; (30.1 files.el) — a silent no-op.
-                 ((file-symlink-p act) (delete-file act))
-                 ((file-directory-p act) (delete-directory act t))
-                 (t (delete-file act)))
-                (jetpacs-shell-notify
-                 (format "Deleted %s"
-                         (jetpacs-scalar-text
-                          (file-name-nondirectory (directory-file-name act))))
-                 surface)
-                (jetpacs-files--invalidate-browse-cache)
-                (jetpacs-files--repush surface)
-                'accepted)))
-          (ebp-path-refused
-           (jetpacs-files--op-notify-refused "Delete" (cadr err) surface)
-           'rejected)
-          (error
-           (jetpacs-shell-notify
-            (format "Delete failed: %s" (jetpacs-error-label err)) surface)
-           'rejected)))))
+      (let* ((surface (jetpacs-files--event-surface params))
+             (status (jetpacs-files--delete-entry (plist-get args :path)
+                                                  surface)))
+        (when (eq status 'accepted)
+          (jetpacs-files--repush surface))
+        status)))
 
   (jetpacs-defaction "jetpacs.files.new"
     ;; The top-bar "+": name and kind are bridged prompts, so the whole
     ;; effect lives in the flow continuation (JC-4a), like open.
-    (lambda (_args params)
+    (lambda (args params)
       (let ((surface (jetpacs-files--event-surface params)))
         (cond
          ((not (jetpacs-granted-p "surfaces.dialog"))
@@ -2083,8 +3362,10 @@ revalidated against the effective roots.  nil unless PATH is a string."
           'rejected)
          (t
           (condition-case err
-              (let ((dir (jetpacs-files--check (jetpacs-files--current-dir)
-                                               'directory)))
+              (let ((dir (jetpacs-files--check
+                          (or (plist-get args :dir)
+                              (jetpacs-files--current-dir))
+                          'directory)))
                 (jetpacs-flow-continue
                  (lambda () (jetpacs-files--op-new dir surface)))
                 'accepted)
@@ -2092,186 +3373,81 @@ revalidated against the effective roots.  nil unless PATH is a string."
              (jetpacs-files--op-notify-refused "Create" (cadr err) surface)
              'rejected)))))))
 
-  (jetpacs-defaction "jetpacs.files.save"
-    ;; SPEC 14.3: `on_save' injects the editor's full content as
-    ;; `value' into a copy of the descriptor's args; the path and the
-    ;; open-time mtime stamp ride the descriptor itself.  Containment-
-    ;; only guard: the stamp gate owns "is this still the file the
-    ;; user opened", and writability is pre-checked as its own refusal
-    ;; leg — BEFORE anything mutates.
+  (jetpacs-defaction "jetpacs.files.new-folder"
     (lambda (args params)
-      (let ((surface (jetpacs-files--event-surface params))
-            (value (plist-get args :value))
-            (stamp (plist-get args :mtime)))
-        (condition-case err
-            (let ((true (jetpacs-files--check (plist-get args :path) nil)))
-              (cond
-               ((not (stringp value)) 'rejected)
-               ((> (string-bytes value) jetpacs-files-max-bytes)
-                ;; #138: the write is the interpretation; bound it even
-                ;; though a conforming Companion could not have sent it.
-                (jetpacs-shell-notify "Save too large" surface)
-                'rejected)
-               ((not (equal stamp (jetpacs-files--mtime-stamp true)))
-                ;; Changed — or vanished — on disk since the editor
-                ;; opened: the seed the user edited is outdated, and the
-                ;; newer state is NOT written over.
-                (jetpacs-shell-notify "File changed on disk — not saved"
-                                      surface)
-                'stale)
-               ((not (file-writable-p true))
-                ;; REFUSE BEFORE MUTATING anything.  The old buffer
-                ;; route reached `save-buffer''s interactive recovery
-                ;; (30.1 files.el `basic-save-buffer-2': "File %s is
-                ;; write-protected; try to save anyway?") AFTER the
-                ;; buffer was already replaced, leaving the desktop
-                ;; buffer holding the device's text as unsaved edits.
-                (jetpacs-files--op-notify-refused "Save" 'unwritable surface)
-                'rejected)
-               (t
-                (let* ((buf (get-file-buffer true))
-                       ;; The leg selector.  Nil until an editor screen
-                       ;; actually attaches a buffer, so this whole
-                       ;; branch is today's plain save, unchanged.
-                       (synced (jetpacs-files--synced-buffer true))
-                       (written value))
-                  ;; The desktop-modified refusal belongs to the PLAIN
-                  ;; leg ALONE.  A synchronized buffer is INTENTIONALLY
-                  ;; modified — that is what every device keystroke does
-                  ;; to it — so leaving this gate unscoped would refuse
-                  ;; every synced save forever.
-                  (if (and (null synced) buf (buffer-modified-p buf))
-                      (progn
-                        (jetpacs-shell-notify
-                         "Unsaved desktop edits — not saved" surface)
-                        'rejected)
-                    ;; SYNCHRONIZED: flush FIRST, so an edit the tracker
-                    ;; has seen but not yet sent is IN the text written
-                    ;; below.  Deliberately OUTSIDE the coding binding
-                    ;; that follows: that binding exists for the write
-                    ;; and must not span a send.  `process-send-string'
-                    ;; is re-entrant — a frame large enough to fill the
-                    ;; socket buffer blocks in `send_process', which
-                    ;; spins in `wait_reading_process_output', which runs
-                    ;; timers, and jsonrpc.el dispatches from timers — so
-                    ;; a flush inside the binding could run inbound
-                    ;; handlers with the edited file's coding still in
-                    ;; force over their own I/O.  The wire itself was
-                    ;; never at risk: `ebp-connect' pins the socket
-                    ;; `:coding utf-8-unix' at creation, and that, not
-                    ;; the ambient binding, is what encodes a frame.
-                    (when synced
-                      ;; Files persists with `write-region', not
-                      ;; `save-buffer', so mode apps needing a
-                      ;; correctness-critical pre-write transform use
-                      ;; this explicit seam.  It is intentionally NOT
-                      ;; isolated: a failed encryption pass, for
-                      ;; example, must abort before cleartext lands.
-                      (run-hook-with-args
-                       'jetpacs-files-before-buffer-save-hook true synced)
-                      (ebp-sync-flush synced))
-                    ;; THE WRITE COMES FIRST, and it is always
-                    ;; `write-region' — never `save-buffer', whose
-                    ;; recovery prompts signal `inhibited-interaction'
-                    ;; under the dispatch's no-prompt regime.  The
-                    ;; file's own coding (captured at open) rides the
-                    ;; write while the edit record is still current —
-                    ;; the mtime gate above already proved the file
-                    ;; unchanged since that open; nil keeps the
-                    ;; ambient behavior.
-                    (let ((coding-system-for-write
-                           (and (equal (plist-get jetpacs-files--edit :path)
-                                       true)
-                                (plist-get jetpacs-files--edit :coding))))
-                      (if synced
-                          ;; Write the BUFFER, not `value': the buffer is
-                          ;; the superset — it also carries whatever
-                          ;; Emacs itself changed since the device's last
-                          ;; delta.
-                          (with-current-buffer synced
-                            ;; WIDEN, or a narrowed buffer saves only its
-                            ;; accessible portion OVER the whole file:
-                            ;; both `buffer-substring-no-properties' and
-                            ;; `write-region' honor the restriction.  The
-                            ;; snapshot is inside the widen too — the
-                            ;; seed must describe what actually landed on
-                            ;; disk, or the next reseed hands the device
-                            ;; truncated text.  The flag and the modtime
-                            ;; are buffer-global and stay outside; the
-                            ;; user's own restriction is restored.
-                            (save-restriction
-                              (widen)
-                              (setq written (buffer-substring-no-properties
-                                             (point-min) (point-max)))
-                              (write-region (point-min) (point-max) true
-                                            nil 'silent))
-                            (set-buffer-modified-p nil)
-                            (set-visited-file-modtime))
-                        (write-region value nil true nil 'silent)))
-                    ;; Only once the write is durable does a visiting
-                    ;; (already-unmodified) buffer get refreshed:
-                    ;; `revert-buffer' re-reads, widens, updates the
-                    ;; visited modtime and clears the modified flag.  A
-                    ;; refresh failure must NOT flip a durable
-                    ;; `accepted' (14.4 makes the answer permanent).
-                    ;; NEVER on the synced leg: a re-read is a buffer
-                    ;; change track-changes sees as a local edit and
-                    ;; echoes back as a spurious `edit.apply'.  The
-                    ;; write above already cleared the flag and stamped
-                    ;; the modtime, which is all the revert was for.
-                    (when (and buf (null synced))
-                      (condition-case rerr
-                          (with-current-buffer buf
-                            (revert-buffer :ignore-auto :noconfirm
-                                           :preserve-modes))
-                        (error
-                         (message "jetpacs-files: buffer refresh failed: %s"
-                                  (jetpacs-error-label rerr)))))
-                    ;; Effect durable -> accepted (14.4).  Keep the edit
-                    ;; state coherent for the NEXT save: a fresh stamp
-                    ;; and the text just written.  Under sync that text
-                    ;; is only a RECONNECT SEED — SPEC.md:3199-3201 makes
-                    ;; `value' seed a NEW session and forbids a later
-                    ;; snapshot from replacing live text — so the record
-                    ;; is edited in place rather than rebuilt, and the
-                    ;; session keys the builder emits survive.
-                    (when (equal (plist-get jetpacs-files--edit :path) true)
-                      (setq jetpacs-files--edit
-                            (plist-put
-                             (plist-put (copy-sequence jetpacs-files--edit)
-                                        :seed written)
-                             :mtime (jetpacs-files--mtime-stamp true))))
-                    ;; ISOLATED: the write is already durable, so a
-                    ;; third-party seam subscriber that signals must not
-                    ;; turn this into `rejected' — SPEC 14.4 makes that
-                    ;; PERMANENT, and the Companion would re-deliver a
-                    ;; save that already landed.  (Caught by the F4 gate:
-                    ;; a broken subscriber flipped an accepted save.)
-                    (jetpacs-run-isolated 'jetpacs-files-after-save-hook
-                                          true)
-                    (jetpacs-shell-notify
-                     (if (and user-init-file
-                              (file-exists-p user-init-file)
-                              (file-equal-p true user-init-file))
-                         ;; Re-loading init mid-session never applies
-                         ;; cleanly; the honest instruction is a restart.
-                         (if (jetpacs-bundled-p)
-                             "Saved init — restart the engine in Jetpacs Settings to apply config changes"
-                           "Saved init — restart Emacs to apply config changes")
-                       (format "Saved %s"
-                               (jetpacs-scalar-text
-                                (file-name-nondirectory true))))
-                     surface)
-                    (jetpacs-files--invalidate-browse-cache)
-                    (jetpacs-files--repush surface)
-                    'accepted)))))
-          (ebp-path-refused
-           (jetpacs-files--op-notify-refused "Save" (cadr err) surface)
-           'rejected)
-          (error
-           (jetpacs-shell-notify
-            (format "Save failed: %s" (jetpacs-error-label err)) surface)
-           'rejected)))))
+      (let ((surface (jetpacs-files--event-surface params)))
+        (cond
+         ((not (jetpacs-granted-p "surfaces.dialog"))
+          (jetpacs-shell-notify "Needs the dialog capability" surface)
+          'rejected)
+         (t
+          (condition-case err
+              (let ((dir (jetpacs-files--check
+                          (or (plist-get args :dir)
+                              (jetpacs-files--current-dir))
+                          'directory)))
+                (jetpacs-flow-continue
+                 (lambda () (jetpacs-files--op-new-folder dir surface)))
+                'accepted)
+            (ebp-path-refused
+             (jetpacs-files--op-notify-refused "Create" (cadr err) surface)
+             'rejected)))))))
+
+  (jetpacs-defaction "jetpacs.files.sort"
+    (lambda (args params)
+      (let ((by (plist-get args :by))
+            (surface (jetpacs-files--event-surface params)))
+        (if (not (member by '("name" "name-desc" "mtime" "size" "type")))
+            'rejected
+          (setq jetpacs-files-sort-order (intern by))
+          (jetpacs-files--invalidate-browse-cache)
+          (jetpacs-files--repush surface)
+          'accepted))))
+
+  (jetpacs-defaction "jetpacs.files.toggle-hidden"
+    (lambda (_args params)
+      (let ((surface (jetpacs-files--event-surface params)))
+        (setq jetpacs-files-show-hidden (not jetpacs-files-show-hidden))
+        (jetpacs-files--invalidate-browse-cache)
+        (jetpacs-shell-notify
+         (if jetpacs-files-show-hidden
+             "Showing backups & hidden files"
+           "Hiding backups & hidden files")
+         surface)
+        (jetpacs-files--repush surface)
+        'accepted)))
+
+  (jetpacs-defaction "jetpacs.files.save"
+    #'jetpacs-files--save
+    :doc "Save the current editor text after checking the file's modification stamp")
+
+  (jetpacs-defaction "jetpacs.files.save-buffer"
+    (lambda (args params)
+      "Save only the current synchronized binding identified by ARGS."
+      (let* ((path (plist-get args :path))
+             (req jetpacs-files--edit)
+             (buffer (jetpacs-files--synced-buffer path)))
+        (if (and buffer
+                 (equal (plist-get args :document) (plist-get req :document))
+                 (equal (plist-get args :editor-id) (plist-get req :editor-id))
+                 (equal (plist-get args :binding) (plist-get req :binding)))
+            (jetpacs-files--save
+             (plist-put (copy-sequence args)
+                        :mtime (or (plist-get req :mtime)
+                                   (plist-get args :mtime)))
+             params buffer)
+          (when params
+            (let ((surface (jetpacs-files--event-surface params)))
+              (when (and (stringp path)
+                         (stringp (plist-get req :path))
+                         (jetpacs-files--same-local-path-p
+                          (plist-get req :path) path))
+                (jetpacs-files-ensure-current-editor path))
+              (jetpacs-shell-notify
+               "Editor session was out of sync — refreshed editor" surface)
+              (jetpacs-files--repush surface)))
+          'stale)))
+    :doc "Save the active synchronized buffer without transmitting its full text")
 
   (jetpacs-defaction "jetpacs.files.grep"
     ;; SPEC 14.3: `on_submit' injects the submitted text as `value'
@@ -2290,8 +3466,10 @@ revalidated against the effective roots.  nil unless PATH is a string."
           'rejected)
          (t
           (condition-case err
-              (let ((dir (jetpacs-files--check (jetpacs-files--current-dir)
-                                               'directory)))
+              (let ((dir (jetpacs-files--check
+                          (or (plist-get args :dir)
+                              (jetpacs-files--current-dir))
+                          'directory)))
                 (setq jetpacs-files--grep-request
                       (list :query (substring-no-properties
                                     (string-trim query))
